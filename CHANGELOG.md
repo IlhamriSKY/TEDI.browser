@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.1
+
+- **The address bar wears the host's input chrome.** It was filled with
+  `--muted`, which is the token behind a hovered menu row rather than a field, so
+  the one input in the toolbar read a shade off every other field in the app. On
+  focus it swapped its background to `--background` - the PANE behind it - so a
+  focused field dissolved into the pane instead of staying a field with a ring.
+  And its 4px radius was dead on arrival, since the host squares every corner
+  with an `!important` rule this stylesheet shares a document with. It now uses
+  the same filled `--input` at 50%, transparent-border-to-`--ring` treatment the
+  API Client's fields already mirror, with a lift in the fill on hover. Only the
+  SIZE stays local: the toolbar is the densest chrome in the app, and density is
+  a call site's call.
+
 ## 0.2.0
 
 The pane stops being a picture of a browser and becomes a hole with one in it.

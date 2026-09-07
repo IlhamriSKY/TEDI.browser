@@ -2,7 +2,7 @@
   "$schema": "./manifest.schema.json",
   "id": "tedi.browser",
   "name": "Browser",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "A real Chromium browser inside TEDI, driven over the Chrome DevTools Protocol. Reuses the Chrome, Edge, Brave or Chromium already on the machine and only downloads Chrome for Testing when none is found, so the TEDI installer stays unchanged. Places the real Chromium window on the pane that owns it, so the page is composited by the GPU at full resolution with a native pointer and a real Chrome user agent. Keeps its own profile so Chrome Web Store extensions persist, and gives the AI agent an accessibility-tree view of the page instead of a scraped one. Every browser action is also an MCP tool, so an outside CLI drives the same tabs you do.",
   "author": "IlhamRiski - ilhamriski.com",
   "homepage": "https://tedi.ilhamriski.com/",

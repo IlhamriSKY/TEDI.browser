@@ -96,8 +96,27 @@ const css = String.raw`
 @keyframes tb-spin { to { transform: rotate(360deg); } }
 .tb-btn.tb-spinning svg { animation: tb-spin 1s linear infinite; }
 @media (prefers-reduced-motion: reduce) { .tb-btn.tb-spinning svg { animation: none; opacity: 0.6; } }
-.tb-url { flex:1; min-width:0; height:20px; padding:0 6px; border:1px solid transparent; border-radius:4px; background:var(--muted); color:var(--foreground); font:inherit; font-size:11px; outline:none; }
-.tb-url:focus { border-color:var(--ring); background:var(--background); }
+/* The address field wears the HOST's input chrome, the same one API Client's
+   .tapi-input mirrors: filled with --input at 50%, a transparent border at rest
+   that goes --ring on focus, and a lift in the fill on hover and focus rather
+   than a swap to a different surface.
+
+   No backticks in this comment on purpose - the whole block is a template
+   literal, and one would end it mid-stylesheet.
+
+   What it used to do and why each was wrong: --muted is the token behind hovered
+   menu rows, not fields, so the bar's one input read a shade off every other
+   field in the app; focus swapped the background to --background, which is the
+   PANE behind it, so a focused field dissolved into the pane instead of staying
+   a field with a ring; and the 4px radius was dead on arrival, since the host
+   squares every corner with an !important rule this stylesheet shares a document
+   with. var(--radius, 0) states the intent and lands on the same pixels. Only
+   the SIZE stays local (20px in a 28px bar, 11px text): the toolbar is the
+   densest chrome in the app, and density is a call site's to make. */
+.tb-url { flex:1; min-width:0; box-sizing:border-box; height:20px; padding:0 9px; border:1px solid transparent; border-radius:var(--radius, 0); background:color-mix(in srgb, var(--input) 50%, transparent); color:var(--foreground); font:inherit; font-size:11px; outline:none; transition:border-color 0.12s ease, background-color 0.12s ease; }
+.tb-url:hover { background:color-mix(in srgb, var(--input) 60%, transparent); }
+.tb-url:focus { border-color:var(--ring, var(--primary)); background:color-mix(in srgb, var(--input) 60%, transparent); }
+.tb-url::placeholder { color:var(--muted-foreground); opacity:0.7; }
 `;
 
 /**
