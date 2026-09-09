@@ -18,7 +18,7 @@ download.
 
 1. Open **Settings → Extensions** in TEDI.
 2. Switch to the **From GitHub** tab.
-3. Paste `IlhamriSKY/tedi.browser` and click **Review → Install**.
+3. Paste `IlhamriSKY/TEDI.browser` and click **Review → Install**.
 
 Then open a pane with `Mod+Alt+P`, the `+` menu, or the globe in the status bar.
 
