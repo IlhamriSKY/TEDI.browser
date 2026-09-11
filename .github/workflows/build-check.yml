@@ -10,12 +10,16 @@ on:
     paths:
       - "src/**"
       - "build.mjs"
+      - "jsconfig.json"
+      - "tedi.d.ts"
       - "package.json"
       - "package-lock.json"
   pull_request:
     paths:
       - "src/**"
       - "build.mjs"
+      - "jsconfig.json"
+      - "tedi.d.ts"
       - "package.json"
       - "package-lock.json"
   workflow_dispatch:
@@ -34,3 +38,13 @@ jobs:
         run: node build.mjs
       - name: Syntax check the built bundle
         run: node --check extension.js
+      # The address-versus-search rules are the one branchy thing in here that
+      # can be checked without a browser, and they are where an address bar is
+      # most often wrong. The table beside them is no use if nothing runs it.
+      - name: Run the address-bar table
+        run: node src/search.test.mjs
+      # `tedi.d.ts` is the host contract. Typechecking the JS against it is what
+      # catches a call to a `ctx` method that no longer exists - which the bundle
+      # would happily build and then fail on at runtime, once, in the user's app.
+      - name: Typecheck src/ against the host types
+        run: npm run typecheck

@@ -16,8 +16,13 @@
 // user produces. `element.click()` is not: it skips hover state, it does not
 // move focus the same way, and any handler gated on `event.isTrusted` ignores
 // it. That gate is common in exactly the flows worth automating.
+//
+// NOTHING HERE CHANGED WHEN THE ENGINE DID, and that is the point of routing
+// everything through CDP: the protocol is identical whether it reaches a
+// separate Chromium over a socket or the app's own webview through a COM call.
+// Only the transport moved.
 
-import { ensureBrowser } from "./launch.js";
+import { cdp } from "./cdp.js";
 
 /** Roles worth numbering. Everything a user can operate, and nothing that only
  *  exists to group things - a snapshot full of `generic` and `none` costs
@@ -57,10 +62,10 @@ const LANDMARK = new Set([
   "row",
 ]);
 
-/** Per-target ref tables. Rebuilt on every snapshot, because a navigation or a
+/** Per-pane ref tables. Rebuilt on every snapshot, because a navigation or a
  *  re-render invalidates every backend node id in the previous one. */
 /** @type {Map<string, number[]>} */
-const refsByTarget = new Map();
+const refsByPane = new Map();
 
 /** Trim an accessible name to something a model can read without paying for a
  *  paragraph of it. */
@@ -72,17 +77,22 @@ function short(text) {
 /**
  * Snapshot the page as numbered, actionable lines.
  *
- * @param {{ targetId: string, sessionId: string }} tab
+ * @param {string} paneId
  * @returns {Promise<string>}
  */
-export async function snapshot(tab) {
-  const cdp = await ensureBrowser();
-  const { nodes } = await cdp.send("Accessibility.getFullAXTree", {}, tab.sessionId);
+export async function snapshot(paneId) {
+  // NOT OPTIONAL: `getFullAXTree` returns an EMPTY tree until the domain is on,
+  // which reads as "this page has no controls" rather than as a missing enable.
+  // Enabled per call rather than once at attach because there is no attach any
+  // more - a pane's webview can be recreated under this module without it
+  // hearing about it, and `Accessibility.enable` is idempotent and cheap.
+  await cdp(paneId, "Accessibility.enable").catch(() => {});
+  const { nodes } = await cdp(paneId, "Accessibility.getFullAXTree");
 
   /** @type {number[]} */
   const refs = [];
   const lines = [];
-  for (const node of nodes) {
+  for (const node of nodes ?? []) {
     if (node.ignored) continue;
     const role = node.role?.value ?? "";
     const name = short(node.name?.value);
@@ -111,16 +121,16 @@ export async function snapshot(tab) {
       lines.push(`    ${role} ${JSON.stringify(name)}`);
     }
   }
-  refsByTarget.set(tab.targetId, refs);
+  refsByPane.set(paneId, refs);
   return lines.join("\n") || "(no accessible controls on this page)";
 }
 
 /** Resolve a `[N]` ref to its backend node id, with an error that says what to
  *  do rather than just what failed. */
-function backendNodeFor(targetId, index) {
-  const refs = refsByTarget.get(targetId);
+function backendNodeFor(paneId, index) {
+  const refs = refsByPane.get(paneId);
   if (!refs?.length) {
-    throw new Error("No snapshot for this tab yet. Run the snapshot action first.");
+    throw new Error("No snapshot for this pane yet. Run the snapshot action first.");
   }
   const id = refs[index - 1];
   if (id == null) {
@@ -130,37 +140,35 @@ function backendNodeFor(targetId, index) {
 }
 
 /** Centre of an element's border box, in CSS pixels of the layout viewport. */
-async function centerOf(tab, backendNodeId) {
-  const cdp = await ensureBrowser();
+async function centerOf(paneId, backendNodeId) {
   // Scroll first: a box outside the viewport has real coordinates that no mouse
   // event can reach, and the click would land on whatever is at that point now.
-  await cdp
-    .send("DOM.scrollIntoViewIfNeeded", { backendNodeId }, tab.sessionId)
-    .catch(() => {}); // Not fatal - a fixed-position element is already in view.
-  const { model } = await cdp.send("DOM.getBoxModel", { backendNodeId }, tab.sessionId);
+  await cdp(paneId, "DOM.scrollIntoViewIfNeeded", { backendNodeId }).catch(() => {
+    // Not fatal - a fixed-position element is already in view.
+  });
+  const { model } = await cdp(paneId, "DOM.getBoxModel", { backendNodeId });
   const q = model.border;
   return { x: (q[0] + q[2] + q[4] + q[6]) / 4, y: (q[1] + q[3] + q[5] + q[7]) / 4 };
 }
 
 /** Move, press and release at a point. Split out because click, hover and the
  *  focus half of fill all need the same trusted sequence. */
-async function mouseAt(tab, x, y, { press = true, clickCount = 1 } = {}) {
-  const cdp = await ensureBrowser();
+async function mouseAt(paneId, x, y, { press = true, clickCount = 1 } = {}) {
   const base = { x, y, button: "left", clickCount };
-  await cdp.send("Input.dispatchMouseEvent", { ...base, type: "mouseMoved" }, tab.sessionId);
+  await cdp(paneId, "Input.dispatchMouseEvent", { ...base, type: "mouseMoved" });
   if (!press) return;
-  await cdp.send("Input.dispatchMouseEvent", { ...base, type: "mousePressed" }, tab.sessionId);
-  await cdp.send("Input.dispatchMouseEvent", { ...base, type: "mouseReleased" }, tab.sessionId);
+  await cdp(paneId, "Input.dispatchMouseEvent", { ...base, type: "mousePressed" });
+  await cdp(paneId, "Input.dispatchMouseEvent", { ...base, type: "mouseReleased" });
 }
 
-export async function clickRef(tab, index, clickCount = 1) {
-  const { x, y } = await centerOf(tab, backendNodeFor(tab.targetId, index));
-  await mouseAt(tab, x, y, { clickCount });
+export async function clickRef(paneId, index, clickCount = 1) {
+  const { x, y } = await centerOf(paneId, backendNodeFor(paneId, index));
+  await mouseAt(paneId, x, y, { clickCount });
 }
 
-export async function hoverRef(tab, index) {
-  const { x, y } = await centerOf(tab, backendNodeFor(tab.targetId, index));
-  await mouseAt(tab, x, y, { press: false });
+export async function hoverRef(paneId, index) {
+  const { x, y } = await centerOf(paneId, backendNodeFor(paneId, index));
+  await mouseAt(paneId, x, y, { press: false });
 }
 
 /**
@@ -171,23 +179,23 @@ export async function hoverRef(tab, index) {
  * chances for a debounced handler to fire mid-word; select-all first because
  * insert appends, and "fill" that appends is a data bug the caller cannot see.
  */
-export async function fillRef(tab, index, value) {
-  const cdp = await ensureBrowser();
-  const { x, y } = await centerOf(tab, backendNodeFor(tab.targetId, index));
-  await mouseAt(tab, x, y);
-  // `commands` hands Chromium the EDITING command by name, so this is one call
+export async function fillRef(paneId, index, value) {
+  const { x, y } = await centerOf(paneId, backendNodeFor(paneId, index));
+  await mouseAt(paneId, x, y);
+  // `commands` hands the engine the EDITING command by name, so this is one call
   // that means "select all" on every platform. Synthesising the chord instead
   // would need Meta on macOS and Control elsewhere, and would be wrong for any
   // user who has remapped it.
-  await cdp.send(
-    "Input.dispatchKeyEvent",
-    { type: "rawKeyDown", key: "a", code: "KeyA", commands: ["selectAll"] },
-    tab.sessionId,
-  );
-  await cdp.send("Input.insertText", { text: String(value ?? "") }, tab.sessionId);
+  await cdp(paneId, "Input.dispatchKeyEvent", {
+    type: "rawKeyDown",
+    key: "a",
+    code: "KeyA",
+    commands: ["selectAll"],
+  });
+  await cdp(paneId, "Input.insertText", { text: String(value ?? "") });
 }
 
-/** Press one named key, with the virtual key code Chromium needs to route it.
+/** Press one named key, with the virtual key code the engine needs to route it.
  *  Only the keys an agent actually reaches for; anything else is typed text. */
 const KEYS = {
   Enter: { code: "Enter", keyCode: 13, text: "\r" },
@@ -205,37 +213,36 @@ const KEYS = {
   PageDown: { code: "PageDown", keyCode: 34 },
 };
 
-export async function pressKey(tab, key) {
+export async function pressKey(paneId, key) {
   const spec = KEYS[key];
   if (!spec) throw new Error(`Unknown key "${key}". Have: ${Object.keys(KEYS).join(", ")}.`);
-  const cdp = await ensureBrowser();
-  const common = { key, code: spec.code, windowsVirtualKeyCode: spec.keyCode, nativeVirtualKeyCode: spec.keyCode };
-  await cdp.send(
-    "Input.dispatchKeyEvent",
-    { ...common, type: spec.text ? "keyDown" : "rawKeyDown", ...(spec.text ? { text: spec.text } : {}) },
-    tab.sessionId,
-  );
-  await cdp.send("Input.dispatchKeyEvent", { ...common, type: "keyUp" }, tab.sessionId);
+  const common = {
+    key,
+    code: spec.code,
+    windowsVirtualKeyCode: spec.keyCode,
+    nativeVirtualKeyCode: spec.keyCode,
+  };
+  await cdp(paneId, "Input.dispatchKeyEvent", {
+    ...common,
+    type: spec.text ? "keyDown" : "rawKeyDown",
+    ...(spec.text ? { text: spec.text } : {}),
+  });
+  await cdp(paneId, "Input.dispatchKeyEvent", { ...common, type: "keyUp" });
 }
 
 /** The page's rendered text, capped. What a fetch cannot see, because it is
  *  what the JavaScript actually produced. */
-export async function readText(tab, limit = 12_000) {
-  const cdp = await ensureBrowser();
-  const { result } = await cdp.send(
-    "Runtime.evaluate",
-    {
-      expression: `(() => { const t = document.body ? document.body.innerText : ""; return t.slice(0, ${limit}); })()`,
-      returnByValue: true,
-    },
-    tab.sessionId,
-  );
+export async function readText(paneId, limit = 12_000) {
+  const { result } = await cdp(paneId, "Runtime.evaluate", {
+    expression: `(() => { const t = document.body ? document.body.innerText : ""; return t.slice(0, ${limit}); })()`,
+    returnByValue: true,
+  });
   return String(result?.value ?? "");
 }
 
-/** Forget a tab's refs. Called on navigation: the numbers in the old snapshot
+/** Forget a pane's refs. Called on navigation: the numbers in the old snapshot
  *  point at nodes that no longer exist, and a click on a stale ref is worse than
  *  a refusal because it may hit something else. */
-export function invalidate(targetId) {
-  refsByTarget.delete(targetId);
+export function invalidate(paneId) {
+  refsByPane.delete(paneId);
 }

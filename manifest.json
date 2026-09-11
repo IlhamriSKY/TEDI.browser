@@ -2,8 +2,8 @@
   "$schema": "./manifest.schema.json",
   "id": "tedi.browser",
   "name": "Browser",
-  "version": "0.2.1",
-  "description": "A real Chromium browser inside TEDI, driven over the Chrome DevTools Protocol. Reuses the Chrome, Edge, Brave or Chromium already on the machine and only downloads Chrome for Testing when none is found, so the TEDI installer stays unchanged. Places the real Chromium window on the pane that owns it, so the page is composited by the GPU at full resolution with a native pointer and a real Chrome user agent. Keeps its own profile so Chrome Web Store extensions persist, and gives the AI agent an accessibility-tree view of the page instead of a scraped one. Every browser action is also an MCP tool, so an outside CLI drives the same tabs you do.",
+  "version": "0.3.1",
+  "description": "A real browser pane inside TEDI, on the engine TEDI itself runs on; Windows only in this version. The page is a Tauri child webview placed on the pane that owns it, so there is no second browser to find or download, no foreign window to adopt, and nothing to keep alive: a pane's page lives exactly as long as the pane. It works the same in a split and on the canvas, where the canvas scales the page itself rather than reflowing it; a float window is the one place it cannot go, and says so, because one webview cannot be owned by two windows. Menus and dialogs opened over it are cut out of the webview so they stay visible and clickable. The pane draws the browser chrome itself: back, forward, reload and stop, an address bar that searches and shows whether the connection is encrypted, find-on-page, and zoom; the page keeps its own right-click menu, which is where Save, Print and Inspect live. The AI agent drives it over the DevTools Protocol reached in-process, with the page's own accessibility tree instead of a scraped DOM, and unpacked Chrome extensions load from the browser's own profile.",
   "author": "IlhamRiski - ilhamriski.com",
   "homepage": "https://tedi.ilhamriski.com/",
   "icon": "logo.png",
@@ -11,23 +11,17 @@
   "permissions": [
     "panels:register",
     "tabs:open",
-    "ui:toast",
     "settings:read",
     "settings:write",
-    "invoke:shell_bg_spawn_direct",
-    "invoke:shell_bg_kill",
-    "invoke:shell_bg_list",
-    "invoke:shell_bg_logs",
-    "invoke:shell_run_command",
-    "invoke:fs_read_file",
-    "invoke:fs_glob",
-    "invoke:dock_adopt_window",
-    "invoke:dock_clip_window",
-    "invoke:dock_place_window",
-    "invoke:dock_release_window"
+    "invoke:browser_place",
+    "invoke:browser_close",
+    "invoke:browser_navigate",
+    "invoke:browser_zoom",
+    "invoke:browser_list",
+    "invoke:browser_cdp"
   ],
   "engines": {
-    "tedi": ">=0.4.42"
+    "tedi": ">=0.4.54"
   },
   "contributes": {
     "panels": [
@@ -35,8 +29,7 @@
         "id": "browser",
         "title": "Browser",
         "surface": "tab",
-        "icon": "lucide:Globe",
-        "hideHostHeader": true
+        "icon": "lucide:Globe"
       }
     ],
     "keybindings": [
@@ -49,31 +42,56 @@
       {
         "id": "tedi.browser.open",
         "title": "Browser: open a pane"
-      },
-      {
-        "id": "tedi.browser.shutdown",
-        "title": "Browser: stop the Chromium process"
       }
     ],
     "settings": [
       {
-        "id": "enginePath",
-        "type": "note",
-        "label": "Chromium",
-        "default": "Not resolved yet"
+        "id": "searchEngine",
+        "type": "select",
+        "label": "Search engine",
+        "description": "Where the address bar sends anything that is not an address.",
+        "default": "google",
+        "options": [
+          {
+            "value": "google",
+            "label": "Google"
+          },
+          {
+            "value": "duckduckgo",
+            "label": "DuckDuckGo"
+          },
+          {
+            "value": "bing",
+            "label": "Bing"
+          },
+          {
+            "value": "brave",
+            "label": "Brave"
+          },
+          {
+            "value": "startpage",
+            "label": "Startpage"
+          },
+          {
+            "value": "ecosia",
+            "label": "Ecosia"
+          },
+          {
+            "value": "yandex",
+            "label": "Yandex"
+          },
+          {
+            "value": "custom",
+            "label": "Custom"
+          }
+        ]
       },
       {
-        "id": "unpackedDir",
-        "type": "note",
-        "label": "Unpacked extensions",
-        "default": "Resolved on first launch"
-      },
-      {
-        "id": "idleShutdownMinutes",
-        "type": "number",
-        "label": "Stop Chromium after idle minutes",
-        "default": 10,
-        "description": "Close the Chromium process when no browser pane has been open this long, so a background browser stops costing RAM. 0 keeps it running."
+        "id": "searchUrlTemplate",
+        "type": "string",
+        "label": "Custom search URL",
+        "description": "Used when the engine above is Custom. %s is where the query goes, e.g. https://searx.example/?q=%s",
+        "default": ""
       }
     ]
   }

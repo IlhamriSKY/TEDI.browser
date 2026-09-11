@@ -1,202 +1,107 @@
-// A minimal Chrome DevTools Protocol client over one WebSocket.
+// The DevTools Protocol, without a socket.
 //
-// WHY A SOCKET AND NOT `fetch`. CDP has an HTTP side (`/json/version`,
-// `/json/list`) which would be the obvious way to discover targets - and it is
-// unreachable from here. TEDI runs on the `tauri.localhost` origin, Chrome sends
-// no `Access-Control-Allow-Origin` on those endpoints, so every such request
-// dies in CORS preflight. WebSockets are not subject to CORS, so the socket is
-// not merely the nicer transport: it is the only one. The one URL we cannot ask
-// for over the socket - the socket's own address - comes off disk instead, from
-// `DevToolsActivePort` (see `launch.js`).
+// A pane's page is a webview TEDI created, so the host reaches its DevTools
+// Protocol with a direct COM call and this side is one `ctx.invoke`. There is no
+// port to find, no origin allow-list to satisfy, no reconnect path, and nothing
+// listening on loopback. (It used to be a 200-line WebSocket client, because the
+// page belonged to another process and a socket was the only way in.)
 //
-// FLAT SESSIONS. `Target.attachToTarget({ flatten: true })` multiplexes every
-// tab down this one socket, tagged with `sessionId`. The alternative - a socket
-// per tab - means N sockets, N reconnect paths and N failure modes for no gain.
+// WHAT A REQUEST/RESPONSE BRIDGE CANNOT DO: EVENTS. A socket delivered
+// `Page.screencastFrame`, `Runtime.consoleAPICalled` and `Target.*` as they
+// happened. Two of those three no longer matter - the pane holds the real
+// webview, so nothing is streamed, and a pane IS the page, so there are no CDP
+// targets. The third one does, so console capture is a buffer installed in the
+// page itself (see `console.js`) rather than a subscription.
 
-/** Rejects a command that never came back, so one wedged tab cannot hang a tool
- *  call forever. Chosen well above a slow page load, because `Page.navigate`
- *  legitimately takes seconds; anything past this is a lost message. */
-const COMMAND_TIMEOUT_MS = 30_000;
+import { ctx } from "./runtime.js";
 
-/** How long to wait for the socket to open. Short: a live Chromium on loopback
- *  answers in milliseconds, so anything past this is an address that is not
- *  going to answer at all. */
-const CONNECT_TIMEOUT_MS = 5_000;
+/**
+ * Longest one DevTools call may take before it is abandoned.
+ *
+ * WITHOUT ONE, A CALL COULD HANG FOREVER. A page showing `alert()` or `confirm()`
+ * blocks its own renderer, and the engine then never completes a
+ * `Runtime.evaluate` sent to it: an agent's `eval` or `click` never returned and
+ * took the whole turn with it, and the pane's identity poll stopped for good,
+ * since it waits for one tick before starting the next. Generous, because an
+ * `eval` of a real `fetch` legitimately takes seconds.
+ */
+const CDP_TIMEOUT_MS = 30_000;
 
-export class Cdp {
-  /** @param {WebSocket} ws */
-  constructor(ws) {
-    this.ws = ws;
-    this.nextId = 1;
-    /** @type {Map<number, { resolve: (v: any) => void, reject: (e: Error) => void, timer: any }>} */
-    this.pending = new Map();
-    /** @type {Map<string, Set<(params: any, sessionId?: string) => void>>} */
-    this.handlers = new Map();
-    /** @type {Set<() => void>} */
-    this.closeHandlers = new Set();
-    this.closed = false;
-
-    ws.addEventListener("message", (ev) => this.#onMessage(String(ev.data)));
-    ws.addEventListener("close", () => this.#onClose());
-    ws.addEventListener("error", () => this.#onClose());
+/**
+ * Send one CDP command to a pane and return its parsed result.
+ *
+ * @param {string} paneId
+ * @param {string} method
+ * @param {Record<string, unknown>} [params]
+ * @returns {Promise<any>}
+ */
+export async function cdp(paneId, method, params) {
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(
+      () =>
+        reject(
+          new Error(
+            `${method} got no answer in ${CDP_TIMEOUT_MS / 1000}s. The page may be showing a ` +
+              "dialog (alert, confirm) that is waiting for a click, or be too busy to answer.",
+          ),
+        ),
+      CDP_TIMEOUT_MS,
+    );
+  });
+  let raw;
+  try {
+    raw = /** @type {string} */ (
+      await Promise.race([
+        ctx.invoke("browser_cdp", {
+          paneId,
+          method,
+          params: params ? JSON.stringify(params) : undefined,
+        }),
+        deadline,
+      ])
+    );
+  } finally {
+    clearTimeout(timer);
   }
-
-  /**
-   * Open a socket and resolve once it is ready.
-   *
-   * Rejects on close-before-open rather than hanging: a Chromium that died
-   * during startup closes the socket without ever opening it, and a caller
-   * awaiting a promise that settles neither way is the worst of the three
-   * outcomes.
-   *
-   * @param {string} url
-   * @returns {Promise<Cdp>}
-   */
-  static connect(url) {
-    return new Promise((resolve, reject) => {
-      let ws;
-      try {
-        ws = new WebSocket(url);
-      } catch (err) {
-        reject(err instanceof Error ? err : new Error(String(err)));
-        return;
-      }
-      // A TIMEOUT, because a socket can do neither. A stale `DevToolsActivePort`
-      // can name a port some other process has since taken: the TCP connect
-      // succeeds, the WebSocket upgrade never completes, and no `open`, `error`
-      // or `close` ever fires. Callers await this inside loops that believe they
-      // are bounded, so without this the pane sits on "Starting the browser..."
-      // for the rest of the session with nothing to show for it.
-      const timer = setTimeout(() => {
-        try {
-          ws.close();
-        } catch {
-          // Already dead; the rejection below is what matters.
-        }
-        reject(new Error(`CDP socket did not answer within ${CONNECT_TIMEOUT_MS}ms: ${url}`));
-      }, CONNECT_TIMEOUT_MS);
-      const settle = (fn) => (arg) => {
-        clearTimeout(timer);
-        fn(arg);
-      };
-      const fail = settle(() => reject(new Error(`CDP socket refused: ${url}`)));
-      ws.addEventListener("open", settle(() => resolve(new Cdp(ws))), { once: true });
-      ws.addEventListener("error", fail, { once: true });
-      ws.addEventListener("close", fail, { once: true });
-    });
+  if (!raw) return {};
+  try {
+    return JSON.parse(raw);
+  } catch {
+    // A method that answers with a bare string. Handing the caller the text
+    // beats throwing on a call that actually succeeded.
+    return raw;
   }
+}
 
-  /**
-   * Send one command and await its result.
-   *
-   * @param {string} method
-   * @param {Record<string, unknown>} [params]
-   * @param {string} [sessionId] Omit to address the browser itself.
-   * @returns {Promise<any>}
-   */
-  send(method, params = {}, sessionId) {
-    if (this.closed) return Promise.reject(new Error("CDP socket is closed."));
-    const id = this.nextId++;
-    const msg = sessionId ? { id, method, params, sessionId } : { id, method, params };
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new Error(`CDP ${method} timed out after ${COMMAND_TIMEOUT_MS}ms.`));
-      }, COMMAND_TIMEOUT_MS);
-      this.pending.set(id, { resolve, reject, timer });
-      try {
-        this.ws.send(JSON.stringify(msg));
-      } catch (err) {
-        clearTimeout(timer);
-        this.pending.delete(id);
-        reject(err instanceof Error ? err : new Error(String(err)));
-      }
-    });
+/**
+ * `Runtime.evaluate`, unwrapped to the value the expression produced.
+ *
+ * Reached for often enough to be worth one place: every caller wants the value
+ * and none of them want to remember that a thrown exception comes back as a
+ * successful CDP reply carrying `exceptionDetails`.
+ *
+ * @param {string} paneId
+ * @param {string} expression
+ * @param {{ awaitPromise?: boolean }} [opts]
+ */
+export async function evaluate(paneId, expression, opts = {}) {
+  const res = await cdp(paneId, "Runtime.evaluate", {
+    expression,
+    returnByValue: true,
+    awaitPromise: opts.awaitPromise === true,
+  });
+  if (res?.exceptionDetails) {
+    throw new Error(
+      res.exceptionDetails.exception?.description ?? res.exceptionDetails.text ?? "evaluate failed",
+    );
   }
+  return res?.result?.value;
+}
 
-  /**
-   * Subscribe to a CDP event. Returns an unsubscribe function.
-   *
-   * Not filtered by `sessionId` here: a caller that cares gets it as the second
-   * argument, and the common case (one active tab) would pay a lookup per event
-   * for nothing.
-   *
-   * @param {string} method
-   * @param {(params: any, sessionId?: string) => void} cb
-   */
-  on(method, cb) {
-    let set = this.handlers.get(method);
-    if (!set) {
-      set = new Set();
-      this.handlers.set(method, set);
-    }
-    set.add(cb);
-    return () => set.delete(cb);
-  }
-
-  /** Run `cb` when the socket drops, however it dropped. */
-  onClose(cb) {
-    this.closeHandlers.add(cb);
-    return () => this.closeHandlers.delete(cb);
-  }
-
-  close() {
-    if (this.closed) return;
-    try {
-      this.ws.close();
-    } catch {
-      // Already gone; `#onClose` still needs to run so callers unblock.
-    }
-    this.#onClose();
-  }
-
-  /** @param {string} data */
-  #onMessage(data) {
-    let msg;
-    try {
-      msg = JSON.parse(data);
-    } catch {
-      return; // Not protocol; nothing useful to do with it.
-    }
-    if (msg.id !== undefined) {
-      const entry = this.pending.get(msg.id);
-      if (!entry) return;
-      this.pending.delete(msg.id);
-      clearTimeout(entry.timer);
-      if (msg.error) entry.reject(new Error(msg.error.message ?? "CDP error"));
-      else entry.resolve(msg.result);
-      return;
-    }
-    const set = this.handlers.get(msg.method);
-    if (!set) return;
-    for (const cb of set) {
-      try {
-        cb(msg.params, msg.sessionId);
-      } catch {
-        // One bad subscriber must not drop the frame for the others.
-      }
-    }
-  }
-
-  #onClose() {
-    if (this.closed) return;
-    this.closed = true;
-    // Reject every in-flight command. Left pending they would hit the 30s
-    // timeout one by one and report "timed out" for what is really "the browser
-    // exited" - a materially misleading error to hand a user or a model.
-    for (const [, entry] of this.pending) {
-      clearTimeout(entry.timer);
-      entry.reject(new Error("Chromium closed the DevTools connection."));
-    }
-    this.pending.clear();
-    this.handlers.clear();
-    for (const cb of this.closeHandlers) {
-      try {
-        cb();
-      } catch {
-        // Teardown must finish even if one listener throws.
-      }
-    }
-    this.closeHandlers.clear();
-  }
+/** True when this platform has a DevTools Protocol at all. Windows does, via
+ *  WebView2; WKWebView and WebKitGTK do not, and the host says so in one
+ *  sentence rather than pretending. */
+export function hasCdp() {
+  return ctx.os?.platform === "windows";
 }

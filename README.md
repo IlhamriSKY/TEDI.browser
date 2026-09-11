@@ -1,14 +1,18 @@
 # TEDI Browser
 
-A real Chromium in a [TEDI](https://tedi.ilhamriski.com/) pane, driven over the
-Chrome DevTools Protocol. The browser runs in app mode and TEDI draws the chrome,
-so a pane looks the same in the tabs view and on the canvas: one toolbar, one
-page, no second browser UI inside your editor. The AI agent drives the same tabs
-you do, reading the page's accessibility tree rather than scraping the DOM.
+A real browser pane inside [TEDI](https://tedi.ilhamriski.com/), on the engine
+TEDI itself runs on. The page is a Tauri child webview the app creates and puts
+on the pane that owns it, so there is no second browser to find or download, no
+foreign window to adopt, and nothing to keep alive: a pane's page lives exactly
+as long as the pane. **Windows only in this version**, for the reason under
+[Why Windows only](#why-windows-only).
 
-It reuses the Chrome, Edge, Brave or Chromium already on your machine and only
-downloads one when there is none, so installing this adds nothing to the TEDI
-download.
+TEDI draws the chrome, so a pane looks the same in a split and on the canvas:
+one toolbar, one page, no second browser UI inside your editor. Back, forward,
+reload and stop, an address bar that searches and says whether the connection is
+encrypted, find-on-page, zoom, bookmarks, and the page's own right-click menu. The AI agent
+drives the same page you do, reading its accessibility tree rather than scraping
+the DOM.
 
 <p align="center">
   <img src="logo.png" alt="Browser" width="128" />
@@ -20,143 +24,182 @@ download.
 2. Switch to the **From GitHub** tab.
 3. Paste `IlhamriSKY/TEDI.browser` and click **Review → Install**.
 
-Then open a pane with `Mod+Alt+P`, the `+` menu, or the globe in the status bar.
-
-## Update
-
-In **Settings → Extensions**, click **Check updates** on this extension's card.
-If a new release exists, click **Update** to reinstall in place.
+Then open a pane with `Mod+Alt+P`, the `+` menu, or `Browser: open a pane` in the
+command palette. Requires TEDI 0.4.54 or newer, on Windows.
 
 ## What it costs
 
-| | |
-|---|---|
-| Added to the TEDI download | **0 MB** |
-| Extension bundle | ~54 KB (plus a 1.2 MB icon, like every TEDI extension) |
-| Chromium, when the machine already has Chrome, Edge, Brave or Chromium | **0 MB** |
-| Chromium, when it has none | ~170 MB, downloaded once into `~/.tedi/browser/engine` |
-| While no pane is open | no process at all — Chromium stops after the idle timeout |
-| While a pane is hidden | its window is parked off-screen; nothing is drawn |
-
-Windows practically always lands in the free row, because Edge ships with the OS.
+|                            |                                                                      |
+| -------------------------- | -------------------------------------------------------------------- |
+| Added to the TEDI download | **0 MB**                                                             |
+| Extension bundle           | ~58 KB (plus a 1.2 MB icon, like every TEDI extension)               |
+| A browser engine           | **0 MB**: the webview runtime the app already runs on is the browser |
+| While no pane is open      | nothing at all: there is no process                                  |
+| While a pane is hidden     | its webview is hidden by the host; nothing is drawn                  |
 
 ## How it works
 
-- **Engine** - looks for an installed Chrome, Edge, Brave or Chromium and only
-  downloads Chrome for Testing when there is none.
-- **Process** - an ordinary, non-headless Chromium with its own profile and
-  `--remote-debugging-port=0`; the real port is read back out of
-  `DevToolsActivePort`. A Chromium left running from an earlier session is
-  adopted rather than duplicated.
-- **Transport** - one WebSocket with flat CDP sessions, so every tab is
-  multiplexed down a single connection. The HTTP side of CDP is unreachable from
-  TEDI's origin (it sends no CORS headers), which is why the socket address
-  comes off disk.
-- **Rendering** - the pane is an empty rectangle and the real Chromium window is
-  put on it, so the page you see is the browser itself, composited by the GPU:
-  full resolution, the real pointer over a link, native selection and popups, and
-  an ordinary Chrome user agent, which is what lets a Google sign-in through. On
-  Windows TEDI adopts that window as a child of its own, so it is clipped to
-  TEDI, minimises with it, and is gone from the taskbar and Alt-Tab; elsewhere it
-  stays top-level and is tracked to the pane from outside. Either way it is
-  parked out of sight the moment the pane is not visible.
-- **Rendering on the canvas** - a frame stream instead, and the window is parked
-  for as long as the pane lives there. The canvas workspace view puts every pane
-  on one transformed layer where panes overlap, the whole surface zooms and
-  anything off screen is culled. An OS window can do none of those: it would sit
-  at the right rectangle showing a 1:1 crop of a page you asked to see at 40%, on
-  top of every window above it. So there the pane paints a `Page.startScreencast`
-  stream into a `<canvas>`, which the transform scales, DOM order stacks and
-  `display:none` culls, all for free. Same Chrome, same profile, same tab: only
-  the painter changes, so a signed-in session survives switching views.
-- **One pane, one page** - the pane owns exactly one window, so splitting TEDI is
-  how you open a second. The page's title and favicon go on the pane header.
-- **Agent view** - the browser's own accessibility tree, returned as numbered
-  controls. Clicks and fills address a `[N]` from that snapshot; there are no CSS
-  selectors, so a model cannot invent a target.
+- **Engine**: a Tauri child webview, which is `wry` on WebView2: the same surface
+  the TEDI shell itself is drawn with.
+- **Placement**: the pane is an empty rectangle and the host puts the webview on
+  it, re-measured every frame. Three things move a pane with no event to listen
+  for (a splitter drag, a canvas pan, the window itself moving), so it is a
+  polling loop; an unchanged frame sends nothing.
+- **Clipping**: a native child surface composites _above_ everything the app
+  paints. So a menu, a dialog or a canvas window stacked over the pane is cut
+  **out** of the webview with a window region, and the app's own pixels show
+  through the hole and stay clickable while the page underneath stays live.
+- **The canvas**: the canvas view scales every pane with one CSS transform, and
+  a transform does not touch layout. A webview placed at the on-screen box would
+  lay the page out for a 360px viewport and hand back a phone layout. So the pane
+  pins `Emulation.setDeviceMetricsOverride` to its own logical size at the
+  on-screen scale, and a desktop page shrinks rather than reflowing: no
+  responsive breakpoint moves.
+- **Control**: the DevTools Protocol, reached in-process through
+  `ICoreWebView2::CallDevToolsProtocolMethod`. No debugging port, no WebSocket,
+  no origin allow-list, and nothing listening on loopback for another local
+  program to drive.
+- **One pane, one page.** Splitting TEDI is how you open a second, and each pane
+  remembers its own address, so reopening a workspace comes back on the page you
+  left. Floating one is the single thing a browser pane will not do: a float is a
+  second window that would have to own the same webview, so the float says so
+  instead of fighting the pane it came from.
 
-## Chrome extensions
+## The toolbar
 
-Two ways in, and an ad blocker is the obvious first one.
+| Control          | What it does                                                                                                                                                             |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Back / Forward   | Steps the page's own history, and greys out when there is nothing that way.                                                                                              |
+| Reload / Stop    | One button: it becomes Stop while a page is loading, and a line under the bar says the load is still running.                                                            |
+| Security mark    | A quiet padlock on `https`. An amber warning on plain `http`, because anything between you and that server can rewrite the page.                                         |
+| Address bar      | An address goes there, anything else goes to your search engine. Escape puts back the address the page is actually on.                                                   |
+| Find on page     | The engine's own find, so it matches across markup and paints the real selection highlight. Enter for the next hit, Shift+Enter for the previous, Escape to close.       |
+| Zoom             | In the overflow menu, 50% to 300%. On Windows the page is re-laid-out at the new size rather than scaled, so text stays sharp.                                           |
+| Copy address     | In the overflow menu.                                                                                                                                                    |
+| Bookmarks        | Star the page from the overflow menu; the starred list is right below it, shared by every browser pane and kept across restarts. A list, not a bar: no folders, no sync. |
+| New browser pane | In the overflow menu, or `Mod+Alt+P`, or the `+` menu.                                                                                                                   |
 
-**Unpacked - always works.** Drop the extension's unpacked folder (the one with
-its `manifest.json`) into `~/.tedi/browser/extensions/`, one folder per
-extension, and it is passed to Chromium as `--load-extension` on the next
-launch. It needs no window and no clicks. The exact path is shown in the
-extension's settings card.
+**The page keeps its own right-click menu**, which is where the rest of a
+browser lives: Save as, Print, Open image in new tab, and **Inspect**, which
+opens real DevTools for the page. Keyboard shortcuts, though, are not the pane's
+to offer. While the page has focus its keystrokes go to the webview and TEDI
+never sees them, and the pane switches WebView2's own browser accelerators off
+because `Ctrl+W` in one closed the whole app. So the controls above are buttons,
+and the shortcuts that do work are the ones you press while the toolbar or the
+find bar has focus.
+
+## Search engine
+
+Anything you type that is not an address goes to a search engine. Pick it on the
+extension's Settings card: Google (default), DuckDuckGo, Bing, Brave, Startpage,
+Ecosia, Yandex, or **Custom** with a URL template where `%s` is the query, for
+example `https://searx.example/?q=%s`.
+
+What counts as an address, so the bar does not argue with you:
+
+| You type                              | It does                                                    |
+| ------------------------------------- | ---------------------------------------------------------- |
+| `example.com`, `sub.domain.co.uk`     | navigates, upgraded to `https://`                          |
+| `localhost:3000`, `127.0.0.1:8080`    | navigates over `http://` (no dot needed, loopback)         |
+| `http://…`, `https://…`               | navigates exactly as typed                                 |
+| `what is rust`, anything with a space | searches                                                   |
+| `3.14`                                | searches: a dot is not enough, the tail must be alphabetic |
+| `?example.com`                        | searches, the leading `?` forces it                        |
+
+## Chrome extensions (an ad blocker, for instance)
+
+It needs WebView2 runtime 120.0.2210.55 or newer, which any current install is
+well past.
+
+Drop an extension's unpacked folder (the one with `manifest.json` at its top
+level) into the browser's own extensions directory, one folder per extension.
+TEDI creates the directory the first time you open a browser pane, so it is
+there to be found rather than typed:
 
 ```
-~/.tedi/browser/extensions/
-  ublock-origin-lite/
-    manifest.json
-    ...
+Windows   %APPDATA%\id.ilhamrisky.tedi\browser\extensions\
+            ublock-origin-lite\
+              manifest.json
+              ...
 ```
 
-**Chrome Web Store: not from inside a pane.** Chromium runs `--app=`, so a pane
-has no tab strip, no omnibox and no extensions button - that is what lets TEDI
-draw the same toolbar on every surface, and it is the trade the design makes. The
-Store needs Chrome's own UI to drive it, and there is none here.
+Then **restart TEDI**. Whether extensions are on is decided once per run, when
+the first browser pane opens: it is a WebView2 environment option that every pane
+shares, and WebView2 refuses to create a pane asking for a different one than the
+panes already running.
 
-The profile itself is an ordinary Chromium profile at `~/.tedi/browser/profile`,
-outside the extension's install folder, so anything installed into it survives an
-update. If you want a Store extension, install it into that profile once with a
-normal Chrome:
+Prefer a **Manifest V3** build: uBlock Origin Lite ships one, and MV2 is being
+retired across the whole Chromium line. Nothing else in the folder, either -
+every direct child of that directory is offered to WebView2 as an extension, so
+a leftover `.zip` or a stray file is handed over too.
 
-```
-chrome.exe --user-data-dir="%USERPROFILE%/.tedi/browser/profile"
-```
+Two things to know before you rely on it:
 
-Stop the TEDI browser first (**Browser: stop the Chromium process**): one process
-owns a user-data-dir.
+- **A broken extension fails silently.** The load result is discarded, so an
+  extension that will not parse looks exactly like one that is working. If ads
+  are still there, that is the first thing to suspect.
+- **There is no extensions page and no dashboard.** A pane refuses every scheme
+  but `http(s)`, which includes `chrome-extension://`, so an extension's own
+  options page cannot be opened in one. What ships in its default configuration
+  is what you get: fine for uBlock Origin Lite, which blocks out of the box, and
+  a real limit if you wanted to manage filter lists or allowlist a site.
+
+The profile lives beside them at `browser/profile`, separate from TEDI's own
+webview on purpose: enabling extensions is an environment-level switch in
+WebView2, and the app's own webview is the one holding Tauri IPC.
 
 ## For agents
 
 One `browser` tool, published to TEDI's own agent and re-advertised to outside
-CLIs over MCP as `ext_browser` with the same schema - so Claude Code and TEDI's
-agent drive the same tabs with the same call.
+CLIs over MCP with the same schema.
 
-| | |
-|---|---|
+|      |                                                                                                            |
+| ---- | ---------------------------------------------------------------------------------------------------------- |
 | Read | `list`, `url`, `read`, `snapshot`, `console`, `screenshot`, `scroll`, `hover`, `back`, `forward`, `reload` |
-| Act | `open`, `navigate`, `click`, `fill`, `type`, `key`, `eval`, `wait`, `viewport`, `close`, `activate` |
+| Act  | `open`, `navigate`, `click`, `fill`, `type`, `key`, `activate`, `eval`, `wait`, `viewport`                 |
 
 Not split into a read tool and a write tool: TEDI forces an approval card on
-every extension tool regardless of what the manifest asks for, so a second
-schema would cost a second standing tool bill on every request and change
-nothing.
+every extension tool regardless of what the manifest asks for, so a second schema
+would cost a second standing tool bill on every request and change nothing.
 
 `snapshot` returns the page's accessibility tree as numbered controls, and
-`click` / `fill` / `hover` take those `[N]` refs. `console` drains JavaScript
-errors buffered since attach, which is the fastest way to find out why a
-dev-server page is blank. `screenshot` comes back as a real image part on either
-route, not base64 buried in a JSON string - it is still the last resort, since
-the snapshot answers most questions for a fraction of the context.
+`click` / `fill` / `hover` take those `[N]` refs. There are no CSS selectors, so
+a target either came from a snapshot or does not exist, and the indices reset on
+every navigation. Input is dispatched as **trusted** events, so a handler gated
+on `event.isTrusted` accepts it. `console` drains JavaScript errors buffered in
+the page since it loaded, which is the fastest way to find out why a dev-server
+page is blank. `screenshot` comes back as a real image part on either route.
 
-The agent is refused `file://` and cloud-metadata addresses outright, so it
-cannot read your disk or an instance credential endpoint through a browser. A
-url you type yourself is not gated.
+A page addresses a **pane** (`paneId`), not a tab: a webview has no tab strip, so
+`b1` is a pane and closing it is closing the pane.
 
-## Settings
+The host refuses `file://`, any non-http(s) scheme, and every one of TEDI's own
+origins before a navigation reaches the webview, so neither you nor an agent can
+point a pane at the app itself.
 
-- **Chromium** - which engine was resolved, and where it lives.
-- **Unpacked extensions** - the folder above, so you can find it.
-- **Stop Chromium after idle minutes** - 0 keeps it warm.
+## Why Windows only
+
+A page in a pane is a web page one layer away from TEDI, so the host keeps it off
+TEDI's internals three ways: every TEDI command refuses a browser pane by name,
+permissions are granted per webview so a pane holds none, and the pane's own
+routes into the app are cut inside the engine before it loads anything. The last
+one is what keeps a page away from data the app streams to itself, such as
+terminal output, and only WebView2 offers it. WKWebView and WebKitGTK do not, so
+on macOS and Linux the pane says so instead of opening, and so does the agent's
+`browser` tool.
 
 ## Permissions
 
-| Permission | Why |
-| --- | --- |
-| `panels:register`, `tabs:open` | Own the browser pane and open it. |
-| `ui:toast`, `statusbar:write` | First-run progress, and the status-bar globe. |
-| `settings:read` / `settings:write` | The four settings above. |
-| `invoke:shell_bg_spawn_direct` / `shell_bg_kill` / `shell_bg_list` / `shell_bg_logs` | Start and stop Chromium, notice when it exits, and read the output of the one-shot `curl` / archiver used on first run. |
-| `invoke:shell_run_command` | Resolve a browser on `PATH` (Linux). |
-| `invoke:fs_read_file` | Read `DevToolsActivePort` and the Chrome for Testing index. |
-| `invoke:fs_glob` | Find an installed browser, and the unpacked extension folders. |
+| Permission                                                    | Why                                                               |
+| ------------------------------------------------------------- | ----------------------------------------------------------------- |
+| `panels:register`, `tabs:open`                                | Own the browser pane, open it, and put the page's title on it.    |
+| `settings:read` / `settings:write`                            | The search engine, and the per-pane id counter.                   |
+| `invoke:browser_place` / `browser_close` / `browser_navigate` | Create, place, clip, navigate and close the pane's webview.       |
+| `invoke:browser_list` / `browser_zoom`                        | The fallbacks for a platform with no DevTools Protocol, kept for when macOS and Linux can open a pane. |
+| `invoke:browser_cdp`                                          | The DevTools Protocol call the whole agent surface rides on.      |
 
-Nothing is sent anywhere. The only network calls are the ones the page you open
-makes, plus the one-time Chrome for Testing download when your machine has no
-Chromium.
+Nothing is sent anywhere. The only network traffic is what the page you open
+makes.
 
 ## Development
 
