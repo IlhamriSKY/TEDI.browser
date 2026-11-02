@@ -6,12 +6,9 @@
 // listening on loopback. (It used to be a 200-line WebSocket client, because the
 // page belonged to another process and a socket was the only way in.)
 //
-// WHAT A REQUEST/RESPONSE BRIDGE CANNOT DO: EVENTS. A socket delivered
-// `Page.screencastFrame`, `Runtime.consoleAPICalled` and `Target.*` as they
-// happened. Two of those three no longer matter - the pane holds the real
-// webview, so nothing is streamed, and a pane IS the page, so there are no CDP
-// targets. The third one does, so console capture is a buffer installed in the
-// page itself (see `console.js`) rather than a subscription.
+// THIS IS THE REQUEST HALF. What a page does on its own (navigating, changing its
+// title, failing a request) comes from the host's own event listeners over
+// `browser_watch`, so nothing here has to poll for it.
 
 import { ctx } from "./runtime.js";
 
@@ -21,9 +18,8 @@ import { ctx } from "./runtime.js";
  * WITHOUT ONE, A CALL COULD HANG FOREVER. A page showing `alert()` or `confirm()`
  * blocks its own renderer, and the engine then never completes a
  * `Runtime.evaluate` sent to it: an agent's `eval` or `click` never returned and
- * took the whole turn with it, and the pane's identity poll stopped for good,
- * since it waits for one tick before starting the next. Generous, because an
- * `eval` of a real `fetch` legitimately takes seconds.
+ * took the whole turn with it. Generous, because an `eval` of a real `fetch`
+ * legitimately takes seconds.
  */
 const CDP_TIMEOUT_MS = 30_000;
 

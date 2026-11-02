@@ -54,7 +54,7 @@ export const metricsStale = new Set();
  * tab strip and the pane had to track which of its tabs was in front. A webview
  * has no tab strip, so none of that has anything to track.
  *
- * @type {Map<string, { url: string, title: string }>}
+ * @type {Map<string, { url: string, title: string, wake?: () => Promise<void> }>}
  */
 export const panes = new Map();
 
@@ -148,6 +148,22 @@ export async function rememberUrl(paneId, url) {
  * `url` is remembered BEFORE the pane mounts, because the pane reads its
  * remembered url on the way up and there is no other way to hand it one.
  */
+/**
+ * Open a pane on an extension's own page. Not through `rememberUrl`, which keeps web
+ * pages only: a page like this may be gone after a restart, so it is not restored.
+ *
+ * @param {string} url
+ */
+export async function openPaneAt(url) {
+  const paneId = await openPane();
+  for (let i = 0; i < 100 && !panes.has(paneId); i++) {
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  await panes.get(paneId)?.wake?.();
+  await ctx.invoke("browser_navigate", { paneId, url });
+  return paneId;
+}
+
 export async function openPane(url = "") {
   const paneId = await nextPaneId();
   if (url) await rememberUrl(paneId, url);

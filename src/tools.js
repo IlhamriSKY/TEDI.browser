@@ -161,9 +161,15 @@ function focusPane(paneId) {
   });
 }
 
+/** Make sure a pane has a webview, however long it has been off screen. */
+async function wakePane(paneId) {
+  const woke = paneId ? panes.get(paneId)?.wake?.() : null;
+  if (woke) await Promise.race([woke, new Promise((r) => setTimeout(r, 10_000))]);
+}
+
 /** Wait until `check()` is truthy or the budget runs out. Polling, not events:
  *  the three things worth waiting for (a selector, some text, a delay) have no
- *  single CDP event between them, and the transport carries no events anyway. */
+ *  single event between them. */
 async function until(check, ms) {
   const deadline = Date.now() + ms;
   for (;;) {
@@ -207,9 +213,16 @@ export async function runTool(args) {
   // each fail with a different confusing message.
   if (action !== "list" && !hasCdp()) {
     throw new Error(
-      "Browser panes need Windows in this version: on macOS and Linux TEDI cannot " +
-        "yet keep a web page away from its own internals, so it does not open one.",
+      "Browser panes need Windows in this version: they are built on WebView2, and the " +
+        "macOS and Linux versions have not been written yet.",
     );
+  }
+
+  // A PANE IN A BACKGROUND TAB MAY HAVE NO WEBVIEW YET: one is only made when
+  // someone looks, or when something is about to drive it. Bounded, so a pane that
+  // cannot come up reports its own error below rather than hanging the turn.
+  if (action !== "list" && action !== "open") {
+    await wakePane(args.paneId ? String(args.paneId) : panes.keys().next().value);
   }
 
   switch (action) {
@@ -231,6 +244,7 @@ export async function runTool(args) {
       const fresh = args.newPane || panes.size === 0;
       const paneId = fresh ? await openPane(url) : paneOf(args.paneId);
       if (!fresh) {
+        await wakePane(paneId);
         await navigate(paneId, url);
         // AND BRING IT UP. `open` changes what a pane is showing, so leaving it
         // wherever it was buried means the caller asked to open a page and the
@@ -332,7 +346,8 @@ export async function runTool(args) {
       const history = await cdp(paneId, "Page.getNavigationHistory");
       const next = history.currentIndex + (action === "back" ? -1 : 1);
       const entry = history.entries?.[next];
-      if (!entry) return `No ${action} history.`;
+      // Entry 0 of every pane is the blank page it was born on.
+      if (!entry || entry.url === "about:blank") return `No ${action} history.`;
       await cdp(paneId, "Page.navigateToHistoryEntry", { entryId: entry.id });
       invalidate(paneId);
       return `Went ${action} to ${entry.url}.`;

@@ -1,23 +1,18 @@
 // The page's own errors, buffered in the page.
 //
-// WHY NOT A CDP SUBSCRIPTION. The old socket client subscribed to
-// `Runtime.consoleAPICalled`, `Runtime.exceptionThrown` and `Log.entryAdded` and
-// buffered them on this side. A request/response bridge has no events, so that
-// route is gone - and the reason it existed is not: the single most useful
-// question an agent asks a browser is "why is this dev-server page blank", and
-// the answer is almost always an error thrown before anyone thought to look.
-// Asking only when asked would see nothing.
+// THE SINGLE MOST USEFUL QUESTION an agent asks a browser is "why is this
+// dev-server page blank", and the answer is almost always an error thrown before
+// anyone thought to look. Asking only when asked would see nothing.
 //
-// So the buffer moves INTO the page. `Page.addScriptToEvaluateOnNewDocument`
+// So the buffer lives IN the page. `Page.addScriptToEvaluateOnNewDocument`
 // installs it before any of the page's own script runs, and it survives every
 // navigation without being reinstalled, which is exactly the property that made
 // capture-at-attach work before.
 //
-// THE CEILING, stated: this sees what the page's own JS can see. A CSP
-// violation or a blocked request is reported by the browser to the devtools
-// channel and not to `window.onerror`, so those are invisible here where they
-// were visible over a socket. Console errors, uncaught exceptions and rejected
-// promises - the three that answer the blank-page question - all are.
+// THE OTHER HALF COMES FROM THE HOST. A CSP violation or a failed request is
+// reported to the DevTools channel and not to `window.onerror`, so the page's own
+// script can never see it. The host listens for those (`Log.entryAdded`) and they
+// land in `hostLog` below, so a page blank because its bundle 404'd says so.
 
 import { cdp, evaluate } from "./cdp.js";
 
@@ -54,6 +49,18 @@ const INSTALL = `(() => {
   addEventListener("unhandledrejection", (e) => push("error", "Unhandled rejection: " + (e.reason?.stack || e.reason)));
 })()`;
 
+/** What the host heard per pane, oldest first.
+ *  @type {Map<string, {level: string, text: string}[]>} */
+const hostLog = new Map();
+
+/** Keep one entry the host reported. */
+export function pushHostLog(paneId, level, text) {
+  const buf = hostLog.get(paneId) ?? [];
+  buf.push({ level, text: String(text).slice(0, 2000) });
+  if (buf.length > LIMIT) buf.splice(0, buf.length - LIMIT);
+  hostLog.set(paneId, buf);
+}
+
 /** Arm the buffer for every document this pane loads from now on. Called once
  *  per pane, right after its webview exists. */
 export async function installConsole(paneId) {
@@ -71,10 +78,12 @@ export async function installConsole(paneId) {
  * call cannot tell a new failure from an old one.
  */
 export async function drainConsole(paneId) {
+  const fromHost = hostLog.get(paneId) ?? [];
+  hostLog.delete(paneId);
   const out = await evaluate(paneId, "JSON.stringify(window.__tediLog?.drain?.() ?? [])");
   try {
-    return JSON.parse(out || "[]");
+    return [...fromHost, ...JSON.parse(out || "[]")];
   } catch {
-    return [];
+    return fromHost;
   }
 }

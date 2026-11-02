@@ -21,13 +21,11 @@
 // `role="menu"` so the placement loop cuts a hole for it exactly as it does for
 // the app's own menus. Nothing else may overlap the page.
 //
-// WHAT A KEYBOARD CANNOT DO HERE, said once so nobody looks for the bug. While
-// the page has focus its keystrokes go to the child webview and the host never
-// sees them, and the pane deliberately turns off WebView2's own browser
-// accelerators (Ctrl+W closed all of TEDI). The page cannot call back either:
-// its capabilities resolve to nothing, which is the whole security argument. So
-// Ctrl+F, Ctrl+R and the rest are BUTTONS here, and the shortcuts that do work
-// are the ones pressed while this chrome has focus.
+// THE KEYBOARD WORKS WHILE THE PAGE HAS FOCUS. WebView2 shows the host every chord
+// before the page sees it, so the host claims the browser's own (Ctrl+L, Ctrl+F,
+// Ctrl+R, F5, Alt+arrows, the zoom chords, F12) and hands them here as `runKey`.
+// Editing chords stay the page's. TEDI's own shortcuts do not reach the app from
+// inside a page yet: the host would have to know that table before answering.
 //
 // THE ICONS ARE THE APP'S OWN, COPIED AS NODE DATA. TEDI draws with lucide, and
 // this toolbar has to look like it belongs to the same program, so the glyphs
@@ -40,6 +38,17 @@
 // chunk lands, which is a blank toolbar on first paint.
 
 import { ctx, openPane } from "./runtime.js";
+import {
+  addHide,
+  clearHides,
+  createExtensionsPanel,
+  hiddenCount,
+  hideNowScript,
+  isPaused,
+  pickElement,
+  storeIdOf,
+  togglePaused,
+} from "./extensions-ui.js";
 import { cdp, evaluate, hasCdp } from "./cdp.js";
 import { resolveAddress, DEFAULT_ENGINE } from "./search.js";
 
@@ -114,6 +123,56 @@ const ICONS = {
       "path",
       "M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z",
     ],
+  ],
+  puzzle: [
+    [
+      "path",
+      "M15.39 4.39a1 1 0 0 0 1.68-.474 2.5 2.5 0 1 1 3.014 3.015 1 1 0 0 0-.474 1.68l1.683 1.682a2.414 2.414 0 0 1 0 3.414L19.61 15.39a1 1 0 0 1-1.68-.474 2.5 2.5 0 1 0-3.014 3.015 1 1 0 0 1 .474 1.68l-1.683 1.682a2.414 2.414 0 0 1-3.414 0L8.61 19.61a1 1 0 0 0-1.68.474 2.5 2.5 0 1 1-3.014-3.015 1 1 0 0 0 .474-1.68l-1.683-1.682a2.414 2.414 0 0 1 0-3.414L4.39 8.61a1 1 0 0 1 1.68.474 2.5 2.5 0 1 0 3.014-3.015 1 1 0 0 1-.474-1.68l1.683-1.682a2.414 2.414 0 0 1 3.414 0z",
+    ],
+  ],
+  "shield-check": [
+    [
+      "path",
+      "M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z",
+    ],
+    ["path", "m9 12 2 2 4-4"],
+  ],
+  "shield-off": [
+    ["path", "m2 2 20 20"],
+    ["path", "M5 5a1 1 0 0 0-1 1v7c0 5 3.5 7.5 7.67 8.94a1 1 0 0 0 .67.01c2.35-.82 4.48-1.97 5.9-3.71"],
+    [
+      "path",
+      "M9.309 3.652A12.252 12.252 0 0 0 11.24 2.28a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1v7a9.784 9.784 0 0 1-.08 1.264",
+    ],
+  ],
+  settings: [
+    [
+      "path",
+      "M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915",
+    ],
+    ["circle", 12, 12, 3],
+  ],
+  eraser: [
+    [
+      "path",
+      "M21 21H8a2 2 0 0 1-1.42-.587l-3.994-3.999a2 2 0 0 1 0-2.828l10-10a2 2 0 0 1 2.829 0l5.999 6a2 2 0 0 1 0 2.828L12.834 21",
+    ],
+    ["path", "m5.082 11.09 8.828 8.828"],
+  ],
+  "mouse-pointer-click": [
+    ["path", "M14 4.1 12 6"],
+    ["path", "m5.1 8-2.9-.8"],
+    ["path", "m6 12-1.9 2"],
+    ["path", "M7.2 2.2 8 5.1"],
+    [
+      "path",
+      "M9.037 9.69a.498.498 0 0 1 .653-.653l11 4.5a.5.5 0 0 1-.074.949l-4.349 1.041a1 1 0 0 0-.74.739l-1.04 4.35a.5.5 0 0 1-.95.074z",
+    ],
+  ],
+  "code-xml": [
+    ["path", "m18 16 4-4-4-4"],
+    ["path", "m6 8-4 4 4 4"],
+    ["path", "m14.5 4-5 16"],
   ],
   "square-plus": [
     ["rect", 3, 3, 18, 18, 2],
@@ -317,7 +376,8 @@ export function createToolbar(paneId, opts = {}) {
   async function step(delta) {
     const h = await call("Page.getNavigationHistory");
     const entry = h?.entries?.[h.currentIndex + delta];
-    if (!entry) return;
+    // Entry 0 of every pane is the blank page it was born on.
+    if (!entry || entry.url === "about:blank") return;
     await call("Page.navigateToHistoryEntry", { entryId: entry.id });
   }
 
@@ -387,12 +447,15 @@ export function createToolbar(paneId, opts = {}) {
 
   let current = "";
   let currentTitle = "";
+  /** Give the page the keyboard back, which is where it was before the bar. */
+  const focusPage = () => void ctx.invoke("browser_focus", { paneId }).catch(() => {});
   url.onkeydown = (e) => {
     if (e.key === "Escape") {
       // Put back what the page is actually showing. A half-typed address that
       // survives a cancel is one the next Enter navigates to by accident.
       url.value = current;
       url.blur();
+      focusPage();
       return;
     }
     if (e.key !== "Enter") return;
@@ -404,6 +467,7 @@ export function createToolbar(paneId, opts = {}) {
     // exactly as they do to one the agent asks for.
     void ctx.invoke("browser_navigate", { paneId, url: target }).catch(() => {});
     url.blur();
+    focusPage();
   };
   // Select-all on focus, as every browser's omnibox does: the common reason to
   // click an address bar is to replace the address, not to edit one character
@@ -412,6 +476,24 @@ export function createToolbar(paneId, opts = {}) {
 
   // --- find, and the overflow menu ---------------------------------------
 
+  // The store page's own "Add to Chrome" cannot work here, so the bar offers this.
+  const storeBtn = document.createElement("button");
+  storeBtn.type = "button";
+  storeBtn.className = "tb-store";
+  storeBtn.textContent = "Add to TEDI";
+  storeBtn.hidden = true;
+  storeBtn.onclick = () => {
+    const id = storeIdOf(current);
+    if (!id) return;
+    toggleExtensions(true);
+    void extensions.prepare(id);
+  };
+  el.appendChild(storeBtn);
+
+  const extBtn = button("puzzle", "Extensions", (e) => {
+    e.stopPropagation();
+    toggleExtensions();
+  });
   const findBtn = button("search", "Find on page", () => toggleFind());
   const menuBtn = button("ellipsis-vertical", "More", (e) => {
     e.stopPropagation();
@@ -420,7 +502,7 @@ export function createToolbar(paneId, opts = {}) {
   // Both need a DevTools Protocol to do anything, and only Windows has one.
   // Hidden rather than disabled: a control that can never work on this machine
   // is not a state of the control, it is not part of this build.
-  if (driveable) el.appendChild(findBtn);
+  if (driveable) el.append(extBtn, findBtn);
   el.appendChild(menuBtn);
 
   /**
@@ -439,6 +521,33 @@ export function createToolbar(paneId, opts = {}) {
   menu.setAttribute("role", "menu");
   menu.hidden = true;
   root.appendChild(menu);
+
+  const extPanel = document.createElement("div");
+  extPanel.className = "tb-menu tb-ext";
+  extPanel.setAttribute("role", "menu");
+  extPanel.hidden = true;
+  root.appendChild(extPanel);
+  const closeExtensions = () => {
+    extPanel.hidden = true;
+    extBtn.classList.remove("tb-on");
+  };
+  const extensions = createExtensionsPanel(paneId, {
+    icon,
+    button,
+    panel: extPanel,
+    anchorEl: () => extBtn,
+    onClose: closeExtensions,
+  });
+  /** @param {boolean} [next] */
+  function toggleExtensions(next) {
+    const show = next ?? extPanel.hidden;
+    if (!show) return closeExtensions();
+    closeMenu();
+    extensions.reset();
+    void extensions.paint();
+    extPanel.hidden = false;
+    extBtn.classList.add("tb-on");
+  }
 
   let zoomIndex = ZOOM_DEFAULT;
   const zoomLabel = document.createElement("button");
@@ -564,8 +673,74 @@ export function createToolbar(paneId, opts = {}) {
     if (current) void navigator.clipboard?.writeText(current).catch(() => {});
   });
   const newPaneItem = menuItem("square-plus", "New browser pane", () => void openPane());
+  const devtoolsItem = menuItem("code-xml", "Developer tools", () => {
+    void ctx.invoke("browser_devtools", { paneId }).catch(() => {});
+  });
 
-  menu.append(zoomRow, document.createElement("hr"), starItem, copyItem, newPaneItem, bookmarkList);
+  // --- what the blocker does on this site ---------------------------------
+
+  const hostOf = () => {
+    try {
+      return new URL(current).hostname;
+    } catch {
+      return "";
+    }
+  };
+  const blockedRow = document.createElement("div");
+  blockedRow.className = "tb-menu-row";
+  const blockedText = document.createElement("span");
+  blockedText.className = "tb-menu-label";
+  blockedRow.appendChild(blockedText);
+  const pauseItem = menuItem("shield-off", "Pause blocking here", async () => {
+    await togglePaused(hostOf());
+    void call("Page.reload");
+  });
+  const pickItem = menuItem("mouse-pointer-click", "Hide something on this page", async () => {
+    const host = hostOf();
+    focusPage();
+    const selector = await pickElement(paneId).catch(() => null);
+    if (!selector) return;
+    await addHide(host, selector);
+    await evaluate(paneId, hideNowScript(selector)).catch(() => {});
+  });
+  const clearItem = menuItem("eraser", "Show what I hid here", async () => {
+    await clearHides(hostOf());
+    void call("Page.reload");
+  });
+
+  /** Read on open: a count that moved while the menu was shut is not worth an event. */
+  async function paintBlocker() {
+    const host = hostOf();
+    const web = /^https?:/.test(current);
+    const [count, paused, hidden] = await Promise.all([
+      ctx.invoke("browser_blocked_count", { paneId }).catch(() => 0),
+      web ? isPaused(host) : false,
+      web ? hiddenCount(host) : 0,
+    ]);
+    blockedText.textContent = paused ? "Blocking paused on this site" : `Blocked on this page: ${count}`;
+    pauseItem.replaceChildren(
+      icon(paused ? "shield-check" : "shield-off", 13),
+      document.createTextNode(paused ? "Resume blocking here" : "Pause blocking here"),
+    );
+    pauseItem.disabled = !web;
+    pickItem.disabled = !web;
+    clearItem.hidden = hidden === 0;
+  }
+
+  menu.append(
+    zoomRow,
+    document.createElement("hr"),
+    starItem,
+    copyItem,
+    newPaneItem,
+    devtoolsItem,
+    document.createElement("hr"),
+    blockedRow,
+    pauseItem,
+    pickItem,
+    clearItem,
+    bookmarkList,
+  );
 
   const closeMenu = () => {
     menu.hidden = true;
@@ -580,7 +755,17 @@ export function createToolbar(paneId, opts = {}) {
     if (menu.contains(e.target) || menuBtn.contains(e.target)) return;
     closeMenu();
   };
+  const onDocClickExt = (e) => {
+    if (extPanel.hidden || extPanel.contains(e.target) || extBtn.contains(e.target)) return;
+    if (storeBtn.contains(e.target)) return;
+    closeExtensions();
+  };
   const onDocKey = (e) => {
+    if (e.key === "Escape" && !extPanel.hidden) {
+      e.stopPropagation();
+      closeExtensions();
+      return;
+    }
     if (e.key !== "Escape" || menu.hidden) return;
     // Eaten, because this Escape closed the menu. TEDI's own shortcuts are
     // capture-phase on document too, so letting it through would close a menu
@@ -594,11 +779,14 @@ export function createToolbar(paneId, opts = {}) {
       return;
     }
     copyItem.disabled = !current;
+    closeExtensions();
     void paintBookmarks();
+    void paintBlocker();
     menu.hidden = false;
     menuBtn.classList.add("tb-on");
   }
   document.addEventListener("click", onDocClick, true);
+  document.addEventListener("click", onDocClickExt, true);
   document.addEventListener("keydown", onDocKey, true);
 
   // --- the find bar ------------------------------------------------------
@@ -613,10 +801,14 @@ export function createToolbar(paneId, opts = {}) {
   const findCount = document.createElement("span");
   findCount.className = "tb-find-count";
 
-  /** Where in the match list the last hit was, counted on this side.
-   *  `window.find` reports whether it moved, never to which match, so a browser
-   *  find bar's "3/12" has to be kept here. It wraps the same way the search
-   *  does, so the two agree. */
+  /** Whether the engine's own Find API is answering, which reports its counts as
+   *  events and highlights every match. A runtime too old for it falls back to
+   *  `window.find`. */
+  let nativeFind = true;
+
+  /** Where in the match list the last hit was, counted on this side for the
+   *  `window.find` fallback, which reports whether it moved and never to which
+   *  match. */
   let hitIndex = 0;
   let hitTotal = 0;
 
@@ -631,7 +823,15 @@ export function createToolbar(paneId, opts = {}) {
       hitIndex = 0;
       hitTotal = 0;
       paintFind(true);
+      if (nativeFind) void ctx.invoke("browser_find", { paneId, forward: true }).catch(() => {});
       return;
+    }
+    if (nativeFind) {
+      nativeFind =
+        (await ctx
+          .invoke("browser_find", { paneId, query, forward: !backwards })
+          .catch(() => false)) === true;
+      if (nativeFind) return;
     }
     const { found, total } = await findOnPage(paneId, query, backwards);
     hitTotal = total;
@@ -658,6 +858,7 @@ export function createToolbar(paneId, opts = {}) {
     if (e.key === "Escape") {
       e.preventDefault();
       toggleFind(false);
+      focusPage();
       return;
     }
     if (e.key !== "Enter") return;
@@ -686,19 +887,16 @@ export function createToolbar(paneId, opts = {}) {
       hitIndex = 0;
       hitTotal = 0;
       findInput.classList.remove("tb-nomatch");
-      // Drop the engine's own selection highlight with the bar that made it,
-      // or a closed find bar leaves the page looking like something is still
-      // selected.
-      void evaluate(paneId, "getSelection()?.removeAllRanges()").catch(() => {});
+      // Drop the highlight with the bar that made it, or a closed find bar leaves
+      // the page looking like something is still selected.
+      if (nativeFind) void ctx.invoke("browser_find", { paneId, forward: true }).catch(() => {});
+      else void evaluate(paneId, "getSelection()?.removeAllRanges()").catch(() => {});
     }
   }
 
   return {
     el: root,
-    /** Spin the reload glyph while the page is loading, and offer Stop instead.
-     *  Driven from the pane's identity poll rather than a CDP subscription:
-     *  there are no events on a request/response bridge, and the poll already
-     *  reads `document.readyState` once a second for the address bar. */
+    /** Offer Stop instead of Reload while the page is loading. */
     setLoading(next) {
       if (next === loading) return;
       loading = next;
@@ -716,12 +914,12 @@ export function createToolbar(paneId, opts = {}) {
       current = v;
       if (title !== undefined) currentTitle = title;
       setSecurity(v);
+      storeBtn.hidden = !storeIdOf(v);
       if (document.activeElement === url) return;
       if (url.value !== v) url.value = v;
     },
     /** Grey out a direction there is no history in, which is the only way to
-     *  tell a dead button from one that did nothing. Re-read on navigation
-     *  rather than per tick: it takes its own round trip. */
+     *  tell a dead button from one that did nothing. */
     setHistory(back, forward) {
       if (canGo.back === back && canGo.forward === forward) return;
       canGo.back = back;
@@ -733,9 +931,33 @@ export function createToolbar(paneId, opts = {}) {
     resetFind() {
       if (!findRow.hidden) toggleFind(false);
     },
+    /** The engine's own count for the running search. */
+    setFindResult(matches, active) {
+      if (findRow.hidden) return;
+      hitTotal = matches;
+      hitIndex = active;
+      paintFind(matches > 0);
+    },
+    /** A chord pressed while the page had focus; see the top of this file. */
+    runKey(action) {
+      if (action === "address") url.focus();
+      else if (action === "find") toggleFind(true);
+      else if (action === "findNext") {
+        if (findRow.hidden) toggleFind(true);
+        else void runFind(false);
+      } else if (action === "reload") void call("Page.reload");
+      else if (action === "hardReload") void call("Page.reload", { ignoreCache: true });
+      else if (action === "back") void step(-1);
+      else if (action === "forward") void step(1);
+      else if (action === "zoomIn") applyZoom(zoomIndex + 1);
+      else if (action === "zoomOut") applyZoom(zoomIndex - 1);
+      else if (action === "zoomReset") applyZoom(ZOOM_DEFAULT);
+    },
     dispose() {
       if (findTimer) clearTimeout(findTimer);
       document.removeEventListener("click", onDocClick, true);
+      document.removeEventListener("click", onDocClickExt, true);
+      extensions.closePopup();
       document.removeEventListener("keydown", onDocKey, true);
       for (const off of offSettings) off?.();
       root.remove();

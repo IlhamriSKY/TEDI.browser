@@ -2,8 +2,8 @@
   "$schema": "./manifest.schema.json",
   "id": "tedi.browser",
   "name": "Browser",
-  "version": "0.3.1",
-  "description": "A real browser pane inside TEDI, on the engine TEDI itself runs on; Windows only in this version. The page is a Tauri child webview placed on the pane that owns it, so there is no second browser to find or download, no foreign window to adopt, and nothing to keep alive: a pane's page lives exactly as long as the pane. It works the same in a split and on the canvas, where the canvas scales the page itself rather than reflowing it; a float window is the one place it cannot go, and says so, because one webview cannot be owned by two windows. Menus and dialogs opened over it are cut out of the webview so they stay visible and clickable. The pane draws the browser chrome itself: back, forward, reload and stop, an address bar that searches and shows whether the connection is encrypted, find-on-page, and zoom; the page keeps its own right-click menu, which is where Save, Print and Inspect live. The AI agent drives it over the DevTools Protocol reached in-process, with the page's own accessibility tree instead of a scraped DOM, and unpacked Chrome extensions load from the browser's own profile.",
+  "version": "0.4.0",
+  "description": "A real browser pane inside TEDI, on the engine TEDI itself runs on; Windows only in this version. The page is a child webview with no bridge into TEDI, placed on the pane that owns it, so there is no second browser to find or download, no foreign window to adopt, and nothing to keep alive: a pane's page lives exactly as long as the pane. It works the same in a split and on the canvas, where the canvas scales the page itself rather than reflowing it; a float window is the one place it cannot go, and says so, because one webview cannot be owned by two windows. Menus and dialogs opened over it are cut out of the webview so they stay visible and clickable. The pane draws the browser chrome itself: back, forward, reload and stop, an address bar that searches and shows whether the connection is encrypted, find-on-page, and zoom; the page keeps its own right-click menu, which is where Save, Print and Inspect live. The AI agent drives it over the DevTools Protocol reached in-process, with the page's own accessibility tree instead of a scraped DOM, ads and trackers are blocked natively, and Chrome extensions install from the Chrome Web Store.",
   "author": "IlhamRiski - ilhamriski.com",
   "homepage": "https://tedi.ilhamriski.com/",
   "icon": "logo.png",
@@ -18,10 +18,24 @@
     "invoke:browser_navigate",
     "invoke:browser_zoom",
     "invoke:browser_list",
-    "invoke:browser_cdp"
+    "invoke:browser_cdp",
+    "invoke:browser_watch",
+    "invoke:browser_find",
+    "invoke:browser_focus",
+    "invoke:browser_devtools",
+    "invoke:browser_blocker",
+    "invoke:browser_blocked_count",
+    "invoke:browser_ext_prepare",
+    "invoke:browser_ext_install",
+    "invoke:browser_ext_list",
+    "invoke:browser_ext_set_enabled",
+    "invoke:browser_ext_remove",
+    "invoke:browser_ext_popup",
+    "invoke:browser_ext_click",
+    "invoke:browser_ext_popup_close"
   ],
   "engines": {
-    "tedi": ">=0.4.54"
+    "tedi": ">=0.4.77"
   },
   "contributes": {
     "panels": [
@@ -92,6 +106,13 @@
         "label": "Custom search URL",
         "description": "Used when the engine above is Custom. %s is where the query goes, e.g. https://searx.example/?q=%s",
         "default": ""
+      },
+      {
+        "id": "adBlock",
+        "type": "boolean",
+        "label": "Block ads and trackers",
+        "description": "Stops requests matched by EasyList and EasyPrivacy, downloaded from easylist.to when a pane first opens. Pages on this machine (localhost) are never blocked.",
+        "default": true
       }
     ]
   }

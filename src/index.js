@@ -1,9 +1,8 @@
 // Browser - a browser pane on the engine TEDI itself runs on.
 //
-// A pane's page is a Tauri child webview, which is
-// [wry](https://github.com/tauri-apps/wry): WebView2 on Windows, WKWebView on
-// macOS, WebKitGTK on Linux. The host creates it and places it on the pane's own
-// rectangle, so a browser pane is a pane: it sits in a split, moves to the
+// A pane's page is a child webview the host builds with
+// [wry](https://github.com/tauri-apps/wry), on WebView2, with no bridge into TEDI.
+// The host creates it and places it on the pane's own rectangle, so a browser pane is a pane: it sits in a split, moves to the
 // canvas, scales with it, and lets a menu open over it.
 //
 // Nothing is downloaded, nothing is spawned, and nothing has to be kept alive.
@@ -13,10 +12,11 @@
 // and streamed frames wherever a foreign window could not go.
 //
 // WHAT ACTIVATION COSTS. Nothing but this file. No process starts and no network
-// call is made until something asks for a browser - the first pane, or the first
-// tool call.
+// call is made until a pane first comes up: that is what creates a webview, and
+// what asks the blocker for its lists.
 
-import { ctx, setCtx, openPane } from "./runtime.js";
+import { ctx, setCtx, openPane, panes } from "./runtime.js";
+import { sendBlockerRules } from "./extensions-ui.js";
 import { renderPane } from "./ui.js";
 import { TOOLS, runTool } from "./tools.js";
 
@@ -38,6 +38,12 @@ export async function activate(context) {
   for (const tool of TOOLS) ctx.registerAiToolHandler(tool.name, runTool);
 
   ctx.registerCommandHandler("tedi.browser.open", () => void openPane());
+
+  // Sends nothing until a pane has asked once: `browser_blocker` is what loads lists,
+  // and a setting changed with no pane open will be read when one opens anyway.
+  ctx.settings.onChange("adBlock", () => {
+    if (panes.size) void sendBlockerRules();
+  });
 }
 
 export async function deactivate() {

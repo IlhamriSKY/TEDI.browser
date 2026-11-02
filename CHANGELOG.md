@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.4.0
+
+Requires TEDI 0.4.77, which is where the host side of all of this lives.
+
+- **`target="_blank"` links open.** Clicking one, or a page's `window.open` from a
+  click, did nothing at all. It opens in a new pane now. A page cannot open panes on
+  its own, without a click.
+- **The keyboard works while the page has focus.** `Ctrl+L`, `Ctrl+F`, `F3`,
+  `Ctrl+R`, `F5`, `Alt+Left`, `Alt+Right`, the zoom chords and `F12`. These were
+  documented as impossible and are not.
+- **Install Chrome extensions from the Web Store.** An **Add to TEDI** button on a store
+  page, or paste a link in the new puzzle-button panel. You see what one asks for
+  first. No restart. Their popups open under the toolbar, and settings, on/off, remove
+  and a check for updates sit beside them.
+- **A built-in ad and tracker blocker**, on by default, over EasyList and
+  EasyPrivacy. Off on the Settings card. Pages on this machine are never blocked. It
+  hides the empty slots too, can be paused per site, and shows its count in the
+  overflow menu.
+- **Hide anything on a page.** Pick it with the mouse, and it stays hidden on that site.
+- **Find-on-page is the engine's own.** Its count is exact and every match is
+  highlighted, across frames, where it used to count text in the top document.
+- **An idle pane costs nothing.** The address, title, loading state and favicon
+  arrive as events, replacing a poll into the page every second, per pane.
+- **Hidden panes give memory back.** A hidden page drops its tiles at once and is
+  suspended after five minutes, and a pane in a tab you never open has no webview at
+  all, so a restored workspace no longer loads every page at launch.
+- **A crashed page recovers.** It reloads once by itself, and a pane whose browser
+  process died comes back on its page instead of staying white.
+- **`console` sees failed requests and CSP violations**, which only DevTools hears.
+- **Back no longer lands on a blank page** from the first page a pane opened.
+- **A page cannot launch another application without a click.**
+- **Developer tools** in the overflow menu.
+
 ## 0.3.1
 
 - **Windows only, for now.** A page in a pane is kept off TEDI's internals three

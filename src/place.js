@@ -229,6 +229,8 @@ export function holdWebviewOn(paneId, el, getUrl, onError, onReady) {
   let ready = false;
   /** No placement before this `performance.now()`; see `RETRY_MS`. */
   let retryAt = 0;
+  /** Asked to exist although nobody can see it yet; see `wake`. */
+  let woken = false;
   /** Overlay boxes, refreshed on their own slow clock: `elementFromPoint` and a
    *  full `querySelectorAll` are too heavy for every animation frame. */
   let covers = [];
@@ -302,6 +304,11 @@ export function holdWebviewOn(paneId, el, getUrl, onError, onReady) {
       }
     }
 
+    // NO WEBVIEW UNTIL SOMEONE LOOKS. A workspace restored with ten browser panes
+    // in background tabs would otherwise load ten pages at launch, and a webview is
+    // the most expensive thing this app makes. An agent asks for one with `wake`.
+    if (!show && !ready && !woken) return;
+
     const key = show
       ? `${bounds.x},${bounds.y},${bounds.width},${bounds.height}|${holes
           .map((h) => `${h.x},${h.y},${h.width},${h.height}`)
@@ -348,6 +355,16 @@ export function holdWebviewOn(paneId, el, getUrl, onError, onReady) {
     // built from PHYSICAL pixels, so the change re-places the pane on its own.
     /** Stop placing, and hand back the placement still in flight so a caller
      *  about to close this pane can wait for it. See `pending`. */
+    /** Create the webview even though the pane is off screen. */
+    wake() {
+      woken = true;
+    },
+    /** The webview is gone: the next tick builds a new one and fires `onReady`
+     *  again, which re-subscribes it. */
+    reset() {
+      sent = "";
+      ready = false;
+    },
     stop() {
       stopped = true;
       clearInterval(overlayTimer);

@@ -23,10 +23,20 @@
 // favicon go on the pane header through `ctx.tabs.setExtensionTabState`, where
 // every other pane already shows what it is holding.
 
-import { ctx, metricsStale, panes, rememberedUrl, rememberUrl } from "./runtime.js";
+import {
+  ctx,
+  isWebUrl,
+  metricsStale,
+  openPane,
+  panes,
+  openPaneAt,
+  rememberedUrl,
+  rememberUrl,
+} from "./runtime.js";
+import { sendBlockerRules } from "./extensions-ui.js";
 import { holdWebviewOn, syncMetrics } from "./place.js";
-import { cdp, evaluate, hasCdp } from "./cdp.js";
-import { installConsole } from "./console.js";
+import { cdp, hasCdp } from "./cdp.js";
+import { installConsole, pushHostLog } from "./console.js";
 import { createToolbar } from "./toolbar.js";
 
 const css = String.raw`
@@ -98,6 +108,27 @@ const css = String.raw`
 .tb-find-count { flex:none; min-width:36px; padding:0 6px; text-align:right; color:var(--muted-foreground); font-size:10px; font-variant-numeric:tabular-nums; }
 
 .tb-menu { position:absolute; top:100%; right:6px; z-index:2; min-width:196px; padding:4px; border:1px solid var(--border); background:var(--popover); color:var(--popover-foreground); box-shadow:0 8px 24px rgb(0 0 0 / 0.28); }
+.tb-store { flex:none; height:22px; margin-right:4px; padding:0 8px; border:0; background:var(--primary); color:var(--primary-foreground); font:inherit; font-size:11px; cursor:pointer; }
+.tb-store[hidden], .tb-ext-note[hidden], .tb-ext-review[hidden], .tb-menu-item[hidden] { display:none !important; }
+.tb-ext { width:300px; max-height:460px; overflow-y:auto; }
+.tb-ext-row { display:flex; align-items:center; gap:1px; }
+.tb-ext-row:hover { background:var(--muted); }
+.tb-ext-off .tb-ext-open { opacity:0.5; }
+.tb-ext-open { flex:1; min-width:0; display:flex; align-items:center; gap:8px; padding:5px 8px; border:0; background:transparent; color:inherit; font:inherit; font-size:11px; text-align:left; cursor:pointer; }
+.tb-ext-open:disabled { cursor:default; }
+.tb-ext-open span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.tb-ext-open img { flex:none; display:block; }
+.tb-ext-open svg { flex:none; color:var(--muted-foreground); }
+.tb-ext-row .tb-btn { width:20px; height:20px; }
+.tb-ext-empty, .tb-ext-note { padding:6px 8px; color:var(--muted-foreground); font-size:11px; }
+.tb-ext-add { display:flex; align-items:center; gap:4px; padding:4px; }
+.tb-ext-input { flex:1; height:22px; padding:0 8px; background:color-mix(in srgb, var(--input) 50%, transparent); }
+.tb-ext-action { flex:none; height:22px; padding:0 10px; border:0; background:var(--primary); color:var(--primary-foreground); font:inherit; font-size:11px; cursor:pointer; }
+.tb-ext-action:disabled { opacity:0.5; cursor:default; }
+.tb-ext-quiet { background:var(--muted); color:var(--foreground); }
+.tb-ext-review { margin:4px 0; padding:6px 4px; border-top:1px solid var(--border); border-bottom:1px solid var(--border); }
+.tb-ext-title { padding:0 4px 4px; font-size:11px; font-weight:600; }
+.tb-ext-desc { padding:0 4px 4px; color:var(--muted-foreground); font-size:11px; overflow-wrap:anywhere; }
 .tb-menu hr { margin:4px 0; border:0; border-top:1px solid var(--border); }
 .tb-menu-item { display:flex; align-items:center; gap:8px; width:100%; padding:5px 8px; border:0; background:transparent; color:inherit; font:inherit; font-size:11px; text-align:left; cursor:pointer; }
 .tb-menu-item:hover:not(:disabled) { background:var(--muted); }
@@ -144,35 +175,6 @@ function ensureStyles() {
   el.textContent = css;
   document.head.appendChild(el);
 }
-
-/**
- * Read the page's own favicon as a `data:` URL.
- *
- * Fetched INSIDE the page, so it is same-origin and needs no network permission
- * on this side. Capped, and empty on any failure: a pane wearing the default
- * globe is fine, a pane that failed because an icon 404'd is not.
- */
-const FAVICON_JS = `(async () => {
-  try {
-    const l = document.querySelector('link[rel~="icon"],link[rel="shortcut icon"],link[rel="apple-touch-icon"]');
-    const href = l ? l.href : new URL('/favicon.ico', location.href).href;
-    const r = await fetch(href, { signal: AbortSignal.timeout(5000) });
-    if (!r.ok) return '';
-    const b = await r.blob();
-    if (!b.type.startsWith('image/') || b.size > 65536) return '';
-    return await new Promise((res) => {
-      const fr = new FileReader();
-      fr.onload = () => res(String(fr.result));
-      fr.onerror = () => res('');
-      fr.readAsDataURL(b);
-    });
-  } catch { return ''; }
-})()`;
-
-/** Reads of a page's favicon before giving up on it until the page changes. A
- *  `<link rel=icon>` can be written by script after load, so the first read can
- *  legitimately come up empty. */
-const ICON_READ_TRIES = 3;
 
 /**
  * How long a pane's webview waits before it is really closed.
@@ -260,16 +262,15 @@ export function renderPane(container, paneCtx) {
     );
   }
 
-  // WINDOWS ONLY in this version, and the host enforces it: it refuses to create
-  // a pane webview anywhere else, because only WebView2 lets a pane be cut off
-  // from TEDI's own IPC (see `browser/mod.rs` in TEDI). Said here once, rather
-  // than as a placement error retried for the life of the pane.
+  // WINDOWS ONLY in this version, and the host enforces it: everything a pane runs
+  // on is a WebView2 API, and the WebKit side has not been built. Said here once,
+  // rather than as a placement error retried for the life of the pane.
   if (!hasCdp()) {
     return refuse(
       container,
       "Browser panes need Windows in this version." +
-        "\n\nOn macOS and Linux TEDI cannot yet keep a web page away from its own " +
-        "internals, so it does not open one there.",
+        "\n\nThey are built on WebView2, and the macOS and Linux versions have not " +
+        "been written yet.",
     );
   }
 
@@ -304,16 +305,14 @@ export function renderPane(container, paneCtx) {
   let metricsTimer = null;
   /** @type {ReturnType<typeof holdWebviewOn> | null} */
   let glue = null;
-  let identityTimer = null;
   const metricsKey = { value: "" };
+  /** @type {(value?: void) => void} */
+  let wokeUp = () => {};
+  /** @type {Promise<void>} */
+  const awake = new Promise((resolve) => {
+    wokeUp = resolve;
+  });
 
-  /** The page the current favicon was read for, the icon, and how many reads
-   *  have been spent on it. Cached per URL because a favicon costs a fetch, a
-   *  `FileReader` and up to 64 KB of base64, and the identity tick runs once a
-   *  second for the life of the pane. */
-  let iconFor = null;
-  let iconData = "";
-  let iconTries = 0;
   /** What was last published, so an unchanged tick sends nothing: the host
    *  setter re-renders the tab strip and re-serialises the workspace. */
   let sentTitle;
@@ -325,7 +324,9 @@ export function renderPane(container, paneCtx) {
   };
 
   const publish = (title, iconUrl) => {
-    const icon = iconUrl || "";
+    // The globe the pane opened with: an empty icon falls back to the host's own
+    // generic extension mark.
+    const icon = iconUrl || "lucide:Globe";
     if (title === sentTitle && icon === sentIcon) return;
     sentTitle = title;
     sentIcon = icon;
@@ -349,118 +350,39 @@ export function renderPane(container, paneCtx) {
     }
   };
 
-  /**
-   * One round trip a second for everything the pane header and toolbar show.
-   *
-   * POLLED, NOT SUBSCRIBED, and that is a consequence of the transport: a
-   * request/response CDP bridge delivers no events, so there is no
-   * `Page.frameNavigated` to listen for. It costs one `Runtime.evaluate`
-   * returning a short JSON string, which is what the previous design paid for
-   * the title alone.
-   */
-  /** In flight, so a slow tick cannot overlap the next one. The favicon read is
-   *  a `fetch` INSIDE the page (`FAVICON_JS`), capped at five seconds, and every
-   *  DevTools call carries its own deadline (`cdp.js`), but a tick that outlasts
-   *  the second between two of them would still stack without this. */
-  let refreshing = false;
-
   /** Which directions have somewhere to go. A dead Back button that still looks
-   *  alive is worse than a greyed one: the user cannot tell it from a click
-   *  that silently failed. */
+   *  alive is worse than a greyed one. Entry 0 of every pane is the blank page it
+   *  was born on, which is not somewhere a person ever went. */
   async function refreshHistory() {
     try {
       const h = await cdp(paneId, "Page.getNavigationHistory");
       if (disposed || !h?.entries) return;
-      toolbar.setHistory(h.currentIndex > 0, h.currentIndex < h.entries.length - 1);
+      const first = h.entries[0]?.url === "about:blank" ? 1 : 0;
+      toolbar.setHistory(h.currentIndex > first, h.currentIndex < h.entries.length - 1);
     } catch {
-      // No webview yet, or no protocol on this platform. Leaving both buttons
-      // greyed is the honest answer off Windows: stepping the history is a CDP
-      // call there too, so they could not have worked.
+      // The page is mid-navigation. The next history event answers.
     }
   }
 
-  async function refreshIdentity() {
-    if (disposed || refreshing) return;
-    refreshing = true;
-    try {
-      await refreshIdentityInner();
-    } finally {
-      refreshing = false;
-    }
-  }
+  let name = "";
+  let icon = "";
 
-  async function refreshIdentityInner() {
-    if (disposed) return;
-
-    // WITHOUT A DEVTOOLS PROTOCOL there is still a url to be had: the host knows
-    // where each webview is and answers on every platform. That is worth the
-    // round trip on macOS and Linux, because it is what keeps the address bar
-    // honest as you click links and what lets the pane come back on the page it
-    // was left on. The title and the favicon need script IN the page, which
-    // those backends give no way to read back, so the pane wears its host name.
-    if (!hasCdp()) {
-      const all = await ctx.invoke("browser_list").catch(() => null);
-      if (disposed || !Array.isArray(all)) return;
-      const mine = all.find((p) => p.pane_id === paneId);
-      const u = mine?.url ?? "";
-      toolbar.setUrl(u && u !== "about:blank" ? u : "");
-      if (u && u !== url) {
-        url = u;
-        let name = "";
-        try {
-          name = new URL(u).hostname;
-        } catch {
-          name = "";
-        }
-        panes.set(paneId, { url, title: name });
-        void rememberUrl(paneId, url);
-        toolbar.setUrl(u, name);
-        publish(name || "Browser", "");
-      }
-      return;
-    }
-
-    let info;
-    try {
-      info = await evaluate(
-        paneId,
-        "JSON.stringify({u: location.href, t: document.title, r: document.readyState})",
-      );
-    } catch {
-      // The webview is not up yet, or the page is mid-navigation. Neither is
-      // worth reporting; the next tick answers.
-      return;
-    }
-    if (!info || disposed) return;
-    let parsed;
-    try {
-      parsed = JSON.parse(info);
-    } catch {
-      return;
-    }
-    const { u, t, r } = parsed;
-    toolbar.setLoading(r !== "complete");
-    // A blank pane shows an empty field rather than `about:blank`, which is an
-    // implementation detail and not an address anyone wants to read.
-    toolbar.setUrl(u && u !== "about:blank" ? u : "");
-    if (u && u !== url) {
+  /** The address, the title or the loading state moved. */
+  function onState({ url: u, title: t, loading }) {
+    toolbar.setLoading(loading);
+    if (u !== url) {
       url = u;
-      panes.set(paneId, { url, title: t || "" });
-      void rememberUrl(paneId, url);
-      // ON THE NAVIGATION, NOT ON THE TICK. Both of these cost their own round
-      // trip and neither can change while the page stays put: the history list
-      // only moves when the page does, and a find bar's match count was counted
-      // in a document that no longer exists.
+      // A navigation invalidates a running search: the matches were counted in a
+      // document that is gone.
       toolbar.resetFind();
-      void refreshHistory();
+      if (isWebUrl(u)) void rememberUrl(paneId, u);
     }
-    // The title is kept current on EVERY tick, not only when the url moves: a
-    // page usually sets it after the navigation that changed the url, so the
-    // agent's `list` read "(untitled)" for pages that had one.
     const known = panes.get(paneId);
-    if (known && known.title !== (t || "")) known.title = t || "";
-
-    let name = t;
+    if (known) {
+      known.url = u === "about:blank" ? "" : u;
+      known.title = t || "";
+    }
+    name = t;
     if (!name) {
       try {
         name = new URL(u).hostname;
@@ -468,28 +390,56 @@ export function renderPane(container, paneCtx) {
         name = "";
       }
     }
-    // The toolbar needs the title too, so a bookmark is named after the page
-    // rather than after its url. Sent on every tick because it is a plain
-    // assignment on the far side, not a render.
+    // A blank pane shows an empty field rather than `about:blank`, which is an
+    // implementation detail and not an address anyone wants to read.
     toolbar.setUrl(u && u !== "about:blank" ? u : "", name);
-    if (u !== iconFor) {
-      iconFor = u;
-      iconData = "";
-      iconTries = 0;
+    publish(name || "Browser", icon);
+  }
+
+  /** @param {any} ev One `PaneEvent` from the host. */
+  function onEvent(ev) {
+    if (disposed) return;
+    switch (ev.kind) {
+      case "state":
+        return onState(ev);
+      case "history":
+        return void refreshHistory();
+      case "icon":
+        icon = ev.data;
+        return publish(name || "Browser", icon);
+      case "newWindow":
+        // An extension's own page cannot be a pane's remembered url; see `openPaneAt`.
+        return void (isWebUrl(ev.url) ? openPane(ev.url) : openPaneAt(ev.url).catch(() => {}));
+      case "key":
+        return toolbar.runKey(ev.action);
+      case "find":
+        return toolbar.setFindResult(ev.matches, ev.active);
+      case "log":
+        return pushHostLog(paneId, ev.level, ev.text);
+      case "gone":
+        // The webview's browser process died. The next placement builds a new one
+        // on the page this pane remembers.
+        return glue?.reset();
     }
-    if (!iconData && iconTries < ICON_READ_TRIES) {
-      iconTries += 1;
-      iconData = (await evaluate(paneId, FAVICON_JS, { awaitPromise: true }).catch(() => "")) || "";
-      if (disposed) return;
-    }
-    publish(name || "Browser", iconData || undefined);
   }
 
   async function start() {
     setNote("Opening...");
     url = await rememberedUrl(paneId);
     if (disposed) return;
-    panes.set(paneId, { url, title: "" });
+    // When a pane comes up rather than at activation, because turning the blocker on
+    // is what reads or downloads the lists: an installed browser nobody has opened
+    // makes no network call and holds no engine.
+    void sendBlockerRules();
+    panes.set(paneId, {
+      url,
+      title: "",
+      // What an agent awaits before driving a pane that has never been on screen.
+      wake() {
+        glue?.wake();
+        return awake;
+      },
+    });
 
     glue = holdWebviewOn(
       paneId,
@@ -500,14 +450,17 @@ export function renderPane(container, paneCtx) {
       },
       () => {
         // First placement landed, so the webview exists. Arm the console buffer
-        // and start describing the page.
+        // and subscribe to what the page does.
         setNote(null);
+        wokeUp();
         void installConsole(paneId).catch(() => {
-          // No CDP on this platform. The pane still works; `console` is the one
-          // action that cannot answer.
+          // The pane still works; `console` is the one action that cannot answer.
         });
-        void refreshIdentity();
-        identityTimer = setInterval(() => void refreshIdentity(), 1000);
+        void ctx.invokeChannel("browser_watch", { paneId }, onEvent).catch((err) => {
+          // Only an older host lacks the command, and the pane would be a page with
+          // a toolbar that never updates. Say so instead.
+          if (!disposed) setNote(`This version of the browser needs a newer TEDI.\n\n${err}`);
+        });
       },
     );
 
@@ -525,7 +478,6 @@ export function renderPane(container, paneCtx) {
 
   return () => {
     disposed = true;
-    if (identityTimer) clearInterval(identityTimer);
     if (metricsTimer) clearInterval(metricsTimer);
     const placing = glue?.stop();
     panes.delete(paneId);
