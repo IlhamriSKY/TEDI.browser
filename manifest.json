@@ -35,7 +35,7 @@
     "invoke:browser_ext_popup_close"
   ],
   "engines": {
-    "tedi": ">=0.4.77"
+    "tedi": ">=0.4.78"
   },
   "contributes": {
     "panels": [

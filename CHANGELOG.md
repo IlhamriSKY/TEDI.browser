@@ -2,7 +2,7 @@
 
 ## 0.4.0
 
-Requires TEDI 0.4.77, which is where the host side of all of this lives.
+Requires TEDI 0.4.78, which is where the host side of all of this lives.
 
 - **`target="_blank"` links open.** Clicking one, or a page's `window.open` from a
   click, did nothing at all. It opens in a new pane now. A page cannot open panes on
