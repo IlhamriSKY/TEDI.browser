@@ -302,6 +302,8 @@ export function holdWebviewOn(paneId, el, getUrl, onError, onReady, onBoxChange)
   const listening = { capture: true, passive: true };
   document.addEventListener("tb-overlays", overlaysMoved);
   document.addEventListener("pointerdown", pressed, listening);
+  // A long press outlasts FAST_FOR_MS, and the click is what switches a tab.
+  document.addEventListener("click", pressed, listening);
   document.addEventListener("pointermove", onPointerMove, listening);
   document.addEventListener("keydown", wake, listening);
   document.addEventListener("wheel", wake, listening);
@@ -471,6 +473,7 @@ export function holdWebviewOn(paneId, el, getUrl, onError, onReady, onBoxChange)
       portals.disconnect();
       document.removeEventListener("tb-overlays", overlaysMoved);
       document.removeEventListener("pointerdown", pressed, listening);
+      document.removeEventListener("click", pressed, listening);
       document.removeEventListener("pointermove", onPointerMove, listening);
       document.removeEventListener("keydown", wake, listening);
       document.removeEventListener("wheel", wake, listening);

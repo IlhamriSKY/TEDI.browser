@@ -222,8 +222,9 @@ function ensureStyles() {
  * back a blank one - every view switch a lost session.
  *
  * So the close is deferred and skipped entirely if the same pane has mounted
- * again by the time it fires. Long enough to cover a remount, short enough that
- * a real close is over before anyone looks.
+ * again by the time it fires. Long enough to cover a remount, and the page is hidden
+ * for all of it: a native surface does not go away with the DOM under it, so it used
+ * to hang over the app at its last rectangle until this ran.
  */
 const CLOSE_GRACE_MS = 750;
 
@@ -241,6 +242,8 @@ const CLOSE_GRACE_MS = 750;
 const mounted = /** @type {Map<string, number>} */ (
   (/** @type {any} */ (globalThis).__tediBrowserMounted ??= new Map())
 );
+/** @param {string} id */
+export const isMounted = (id) => mounted.has(id);
 const mountedInc = (id) => mounted.set(id, (mounted.get(id) ?? 0) + 1);
 const mountedDec = (id) => {
   const n = (mounted.get(id) ?? 1) - 1;
@@ -532,7 +535,9 @@ export function renderPane(container, paneCtx) {
         return pushMetrics();
       case "download":
         onDownload(ev.download);
-        if (ev.started) toolbar.showDownloads();
+        if (ev.started && stage.checkVisibility?.({ visibilityProperty: true })) {
+          toolbar.showDownloads();
+        }
         return;
       case "closed":
         // Its webview is gone. The placement loop must not build it a new one, and the
@@ -629,6 +634,16 @@ export function renderPane(container, paneCtx) {
     // looking at. It is a short string per pane id, which is a cheaper leak
     // than a lost session.
     mountedDec(paneId);
+    // After the placement in flight, which could otherwise show it again, and not at
+    // all if a remount has taken the pane over.
+    void Promise.resolve(placing)
+      .catch(() => {})
+      .then(() =>
+        mounted.has(paneId)
+          ? undefined
+          : ctx.invoke("browser_action", { paneId, action: "hide" }),
+      )
+      .catch(() => {});
     setTimeout(() => {
       if (mounted.has(paneId)) return;
       // AFTER the placement still in flight, never beside it. That placement may

@@ -17,7 +17,7 @@
 
 import { ctx, setCtx, openPane, panes } from "./runtime.js";
 import { sendBlockerRules } from "./extensions-ui.js";
-import { renderPane } from "./ui.js";
+import { isMounted, renderPane } from "./ui.js";
 import { TOOLS, runTool } from "./tools.js";
 import { registerMentions } from "./mention.js";
 import { watchLook } from "./look.js";
@@ -29,8 +29,30 @@ let stopLook;
 let stopLive;
 
 /** @param {import("../tedi").ExtensionContext} context */
+/** How long a webview from before this activation gets to find its pane again. */
+const ORPHAN_GRACE_MS = 5000;
+
+/**
+ * A webview belongs to the host and outlives the page that placed it, so after a reload
+ * of the app (the error screen offers one) it hangs over the window with nothing left
+ * to move, hide or close it. Hidden now, and closed unless its pane mounts again.
+ */
+async function reapOrphans() {
+  const open = /** @type {{ pane_id: string }[]} */ (
+    await ctx.invoke("browser_list").catch(() => [])
+  );
+  const orphans = () => open.map((p) => p.pane_id).filter((id) => !isMounted(id));
+  for (const paneId of orphans()) {
+    void ctx.invoke("browser_action", { paneId, action: "hide" }).catch(() => {});
+  }
+  setTimeout(() => {
+    for (const paneId of orphans()) void ctx.invoke("browser_close", { paneId }).catch(() => {});
+  }, ORPHAN_GRACE_MS);
+}
+
 export async function activate(context) {
   setCtx(context);
+  void reapOrphans();
 
   // The second argument carries `reuseKey`, which is this pane's identity: the
   // id of its webview, the key its remembered url is stored under, and what
