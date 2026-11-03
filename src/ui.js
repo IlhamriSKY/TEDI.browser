@@ -24,9 +24,9 @@
 // every other pane already shows what it is holding.
 
 import {
+  adoptions,
   ctx,
   isWebUrl,
-  metricsStale,
   openPane,
   panes,
   openPaneAt,
@@ -34,10 +34,13 @@ import {
   rememberUrl,
 } from "./runtime.js";
 import { sendBlockerRules } from "./extensions-ui.js";
-import { holdWebviewOn, syncMetrics } from "./place.js";
+import { holdWebviewOn, laidOut, syncMetrics } from "./place.js";
 import { cdp, hasCdp } from "./cdp.js";
 import { installConsole, pushHostLog } from "./console.js";
-import { createToolbar } from "./toolbar.js";
+import { createToolbar, icon, readBookmarks } from "./toolbar.js";
+import { onDownload } from "./downloads.js";
+import { catchUp, syncLiveReload } from "./live.js";
+import { installTooltips } from "./tooltip.js";
 
 const css = String.raw`
 /* NOTHING HERE IS ROUND, and that is the app rather than an oversight:
@@ -45,6 +48,10 @@ const css = String.raw`
    which beats a stylesheet rule and an inline style alike. A radius written
    here would compute to 0px and read as a mistake by whoever tried to change
    it, so there is none. */
+/* Mirrors the host's TooltipContent. Not .tb-root's child: it hangs off body so a
+   menu's overflow cannot clip it, and place.js cuts it a hole in the page. */
+.tb-tip { position:fixed; z-index:10001; width:fit-content; max-width:320px; padding:6px 12px; background:var(--popover); color:var(--popover-foreground); font-size:11px; line-height:1.375; overflow-wrap:anywhere; pointer-events:none; box-shadow:0 0 0 1px color-mix(in srgb, var(--foreground) 10%, transparent), 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1); animation:tb-tip-in 0.15s ease-out; }
+@keyframes tb-tip-in { from { opacity:0; transform:scale(0.95); } }
 .tb-root { display:flex; flex-direction:column; height:100%; min-height:0; background:var(--background); color:var(--foreground); font-size:12px; }
 
 /* The toolbar, the find bar, and the positioning anchor for the overflow menu.
@@ -53,20 +60,20 @@ const css = String.raw`
    hole in the webview. */
 .tb-chrome { position:relative; flex:none; z-index:1; }
 
-.tb-bar { position:relative; height:30px; display:flex; align-items:center; gap:1px; padding:0 6px; border-bottom:1px solid var(--border); background:var(--card); }
+.tb-bar { position:relative; height:32px; display:flex; align-items:center; gap:2px; padding:0 8px; border-bottom:1px solid var(--border); background:var(--card); }
 
-.tb-btn { flex:none; width:24px; height:22px; display:flex; align-items:center; justify-content:center; padding:0; border:0; background:transparent; color:var(--muted-foreground); cursor:pointer; }
+.tb-btn { flex:none; width:26px; height:24px; display:flex; align-items:center; justify-content:center; padding:0; border:0; background:transparent; color:var(--muted-foreground); cursor:pointer; transition:background-color 0.12s ease, color 0.12s ease; }
 .tb-btn:hover:not(:disabled) { background:var(--muted); color:var(--foreground); }
 .tb-btn:disabled { opacity:0.35; cursor:default; }
-.tb-btn.tb-on { background:var(--muted); color:var(--foreground); }
+.tb-btn.tb-on { background:color-mix(in srgb, var(--primary) 16%, transparent); color:var(--primary); }
 .tb-btn svg { display:block; }
 
 /* THE FIELD IS THE BOX, not the input. A browser draws the security mark inside
    the address bar, so the border and fill belong to a wrapper and the input
    itself is transparent - otherwise the mark sits in a second box beside it. */
-.tb-field { flex:1; min-width:0; display:flex; align-items:center; gap:6px; height:22px; margin:0 6px; padding:0 8px; border:1px solid transparent; background:color-mix(in srgb, var(--input) 50%, transparent); transition:border-color 0.12s ease, background-color 0.12s ease; }
+.tb-field { flex:1; min-width:0; display:flex; align-items:center; gap:6px; height:24px; margin:0 8px; padding:0 10px; border:1px solid transparent; background:color-mix(in srgb, var(--input) 50%, transparent); transition:border-color 0.12s ease, background-color 0.12s ease; }
 .tb-field:hover { background:color-mix(in srgb, var(--input) 62%, transparent); }
-.tb-field:focus-within { border-color:var(--ring, var(--primary)); background:color-mix(in srgb, var(--input) 62%, transparent); }
+.tb-field:focus-within { border-color:var(--primary); background:color-mix(in srgb, var(--input) 62%, transparent); }
 
 /* The app's own status palette, not --chart-*: those are SYNTAX colours and a
    warning drawn from them comes out pink. Amber for plain http is the same
@@ -76,7 +83,7 @@ const css = String.raw`
 .tb-lock.tb-secure, .tb-lock.tb-insecure { display:flex; }
 .tb-lock.tb-insecure { color:var(--tedi-icon-working, #ca8a04); }
 
-.tb-url { flex:1; min-width:0; height:100%; padding:0; border:0; background:transparent; color:var(--foreground); font:inherit; font-size:11px; outline:none; }
+.tb-url { flex:1; min-width:0; height:100%; padding:0; border:0; background:transparent; color:var(--foreground); font:inherit; font-size:12px; outline:none; }
 .tb-url::placeholder { color:var(--muted-foreground); opacity:0.7; }
 
 /* THE LOADING LINE, because the reload button cannot be the indicator here: it
@@ -102,15 +109,31 @@ const css = String.raw`
    menu would have joined it the day it grew a display of its own. Both say it
    themselves rather than trusting the UA sheet. */
 .tb-find[hidden], .tb-menu[hidden] { display:none !important; }
-.tb-find { height:28px; display:flex; align-items:center; gap:1px; padding:0 6px; border-bottom:1px solid var(--border); background:var(--card); }
-.tb-find-input { height:20px; padding:0 8px; background:color-mix(in srgb, var(--input) 50%, transparent); }
+.tb-find { position:absolute; top:100%; right:8px; z-index:2; width:min(340px, calc(100% - 16px)); box-sizing:border-box; height:34px; margin-top:4px; display:flex; align-items:center; gap:1px; padding:0 4px 0 6px; border:1px solid var(--border); background:var(--popover); color:var(--popover-foreground); box-shadow:0 12px 32px rgb(0 0 0 / 0.32); animation:tb-tip-in 0.12s ease-out; transform-origin:top right; }
+.tb-find-input { flex:1; min-width:0; height:24px; padding:0 8px; background:color-mix(in srgb, var(--input) 50%, transparent); }
+.tb-find-input:focus { box-shadow:inset 0 0 0 1px var(--primary); }
 .tb-find-input.tb-nomatch { color:var(--tedi-icon-blocked, #dc2626); }
 .tb-find-count { flex:none; min-width:36px; padding:0 6px; text-align:right; color:var(--muted-foreground); font-size:10px; font-variant-numeric:tabular-nums; }
 
-.tb-menu { position:absolute; top:100%; right:6px; z-index:2; min-width:196px; padding:4px; border:1px solid var(--border); background:var(--popover); color:var(--popover-foreground); box-shadow:0 8px 24px rgb(0 0 0 / 0.28); }
+.tb-menu { position:absolute; top:100%; right:8px; z-index:2; min-width:216px; margin-top:4px; padding:4px; border:1px solid var(--border); background:var(--popover); color:var(--popover-foreground); box-shadow:0 12px 32px rgb(0 0 0 / 0.32); animation:tb-tip-in 0.12s ease-out; transform-origin:top right; }
 .tb-store { flex:none; height:22px; margin-right:4px; padding:0 8px; border:0; background:var(--primary); color:var(--primary-foreground); font:inherit; font-size:11px; cursor:pointer; }
-.tb-store[hidden], .tb-ext-note[hidden], .tb-ext-review[hidden], .tb-menu-item[hidden] { display:none !important; }
-.tb-ext { width:300px; max-height:460px; overflow-y:auto; }
+.tb-store[hidden], .tb-ext-note[hidden], .tb-ext-review[hidden], .tb-menu-item[hidden], .tb-btn[hidden] { display:none !important; }
+.tb-pins { flex:none; display:flex; align-items:center; gap:1px; }
+.tb-pins:not(:empty) { margin-right:2px; padding-right:3px; border-right:1px solid var(--border); }
+.tb-pins img { display:block; }
+.tb-pin { position:relative; }
+.tb-pin-badge { position:absolute; right:0; bottom:1px; min-width:10px; padding:0 2px; box-sizing:border-box; background:var(--primary); color:#fff; font-size:8px; font-weight:600; line-height:10px; text-align:center; pointer-events:none; }
+.tb-btn.tb-active { color:var(--primary); }
+.tb-dl { display:flex; align-items:center; gap:2px; padding:5px 4px 5px 8px; }
+.tb-dl:hover { background:var(--muted); }
+.tb-dl .tb-btn { width:22px; height:22px; }
+.tb-dl-text { flex:1; min-width:0; display:flex; flex-direction:column; gap:2px; }
+.tb-dl-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:11px; }
+.tb-dl-detail { color:var(--muted-foreground); font-size:10px; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.tb-dl-track { height:2px; margin-top:2px; background:var(--muted); overflow:hidden; }
+.tb-dl-track div { height:100%; background:var(--primary); transition:width 0.2s linear; }
+.tb-dl-unknown { width:100%; opacity:0.45; }
+.tb-ext { width:320px; max-height:460px; overflow-y:auto; }
 .tb-ext-row { display:flex; align-items:center; gap:1px; }
 .tb-ext-row:hover { background:var(--muted); }
 .tb-ext-off .tb-ext-open { opacity:0.5; }
@@ -130,7 +153,7 @@ const css = String.raw`
 .tb-ext-title { padding:0 4px 4px; font-size:11px; font-weight:600; }
 .tb-ext-desc { padding:0 4px 4px; color:var(--muted-foreground); font-size:11px; overflow-wrap:anywhere; }
 .tb-menu hr { margin:4px 0; border:0; border-top:1px solid var(--border); }
-.tb-menu-item { display:flex; align-items:center; gap:8px; width:100%; padding:5px 8px; border:0; background:transparent; color:inherit; font:inherit; font-size:11px; text-align:left; cursor:pointer; }
+.tb-menu-item { display:flex; align-items:center; gap:8px; width:100%; padding:6px 8px; border:0; background:transparent; color:inherit; font:inherit; font-size:11px; text-align:left; cursor:pointer; transition:background-color 0.1s ease; }
 .tb-menu-item:hover:not(:disabled) { background:var(--muted); }
 .tb-menu-item:disabled { opacity:0.4; cursor:default; }
 .tb-menu-item svg { flex:none; color:var(--muted-foreground); }
@@ -154,6 +177,19 @@ const css = String.raw`
 .tb-mark:hover .tb-mark-drop { opacity:1; }
 
 .tb-stage { position:relative; flex:1; min-height:0; background:var(--background); }
+/* What a pane shows with no page in it: somewhere to go, and where you have been. */
+.tb-start { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:16px; padding:24px; overflow:hidden; background:var(--background); }
+.tb-start[hidden] { display:none !important; }
+.tb-start-field { flex:none; display:flex; align-items:center; gap:10px; width:min(520px, 100%); height:38px; padding:0 12px; border:1px solid var(--border); background:var(--card); color:var(--muted-foreground); transition:border-color 0.12s ease; }
+.tb-start-field:hover { border-color:color-mix(in srgb, var(--foreground) 24%, var(--border)); }
+.tb-start-field:focus-within { border-color:var(--primary); }
+.tb-start-field svg { flex:none; }
+.tb-start-field .tb-url { font-size:13px; }
+.tb-start-marks { display:grid; grid-template-columns:repeat(auto-fill, minmax(96px, 1fr)); gap:4px; width:min(520px, 100%); max-height:50%; overflow:hidden; }
+.tb-start-mark { min-width:0; display:flex; flex-direction:column; align-items:center; gap:6px; padding:10px 6px; border:0; background:transparent; color:var(--muted-foreground); font:inherit; font-size:11px; cursor:pointer; transition:background-color 0.12s ease, color 0.12s ease; }
+.tb-start-mark:hover, .tb-start-mark:focus-visible { background:var(--muted); color:var(--foreground); outline:none; }
+.tb-start-mark b { width:30px; height:30px; display:flex; align-items:center; justify-content:center; background:color-mix(in srgb, var(--primary) 16%, transparent); color:var(--primary); font-size:13px; font-weight:600; }
+.tb-start-mark span { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 /* The note sits over the stage, and the stage is where a native webview lands -
    so a note is only ever visible because the placement loop hides the webview
    while one is up. It is a message the user is meant to read; the page must not
@@ -229,6 +265,59 @@ function refuse(container, text) {
 }
 
 /**
+ * What a pane with no page in it shows. Laid over the webview's stage, with the blank
+ * page hidden under it: the page would be drawn on top otherwise.
+ *
+ * @param {(typed: string) => void} onGo
+ */
+function createStartView(onGo) {
+  const el = document.createElement("div");
+  el.className = "tb-start";
+  el.hidden = true;
+  const field = document.createElement("label");
+  field.className = "tb-start-field";
+  const input = document.createElement("input");
+  input.className = "tb-url";
+  input.spellcheck = false;
+  input.placeholder = "Search or enter address";
+  input.setAttribute("aria-label", "Search or enter address");
+  input.onkeydown = (e) => {
+    if (e.key === "Enter" && input.value.trim()) onGo(input.value);
+  };
+  field.append(icon("search", 15), input);
+  const marks = document.createElement("div");
+  marks.className = "tb-start-marks";
+  el.append(field, marks);
+  return {
+    el,
+    /** Read each time it comes up: every pane shares one list of bookmarks. */
+    async show() {
+      el.hidden = false;
+      const all = await readBookmarks();
+      marks.replaceChildren(
+        ...[...all].reverse().slice(0, 8).map((mark) => {
+          const tile = document.createElement("button");
+          tile.type = "button";
+          tile.className = "tb-start-mark";
+          tile.dataset.tooltip = mark.url;
+          const letter = document.createElement("b");
+          letter.textContent = (mark.title || mark.url).trim().charAt(0).toUpperCase();
+          const name = document.createElement("span");
+          name.textContent = mark.title || mark.url;
+          tile.append(letter, name);
+          tile.onclick = () => onGo(mark.url);
+          return tile;
+        }),
+      );
+    },
+    hide() {
+      el.hidden = true;
+      input.value = "";
+    },
+  };
+}
+
+/**
  * Paint one browser pane into `container`.
  *
  * @param {HTMLElement} container
@@ -280,12 +369,20 @@ export function renderPane(container, paneCtx) {
   stage.className = "tb-stage";
   const note = document.createElement("div");
   note.className = "tb-note";
-  stage.append(note);
+  const startView = createStartView((typed) => void awake.then(() => toolbar.goTo(typed)));
+  stage.append(startView.el, note);
+  const disposeStartTips = installTooltips(startView.el);
   /** The user's own zoom, which is NOT the canvas scale and must not be folded
    *  into it: the canvas scale is where the pane is drawn and changes every
    *  frame of a pan, while this is what the reader asked for and changes when
    *  they click. `syncMetrics` combines them. */
   let userZoom = 1;
+  /** The page's fullscreen is the size of the window, at its own scale. */
+  let fullscreen = false;
+  const pushMetrics = () =>
+    fullscreen
+      ? syncMetrics(paneId, document.documentElement, metricsKey, 1)
+      : syncMetrics(paneId, stage, metricsKey, userZoom);
   const toolbar = createToolbar(paneId, {
     onZoom: (factor) => {
       userZoom = factor;
@@ -302,7 +399,6 @@ export function renderPane(container, paneCtx) {
   mountedInc(paneId);
   let disposed = false;
   let url = "";
-  let metricsTimer = null;
   /** @type {ReturnType<typeof holdWebviewOn> | null} */
   let glue = null;
   const metricsKey = { value: "" };
@@ -317,6 +413,15 @@ export function renderPane(container, paneCtx) {
    *  setter re-renders the tab strip and re-serialises the workspace. */
   let sentTitle;
   let sentIcon;
+
+  /** A window a page opened may stay on a blank page it writes into itself. */
+  let adopted = false;
+  /** @param {boolean} on */
+  const setBlank = (on) => {
+    glue?.setCovered(on);
+    if (on) void startView.show();
+    else startView.hide();
+  };
 
   const setNote = (text) => {
     note.textContent = text ?? "";
@@ -370,12 +475,16 @@ export function renderPane(container, paneCtx) {
   /** The address, the title or the loading state moved. */
   function onState({ url: u, title: t, loading }) {
     toolbar.setLoading(loading);
+    setBlank(!adopted && (!u || u === "about:blank"));
     if (u !== url) {
       url = u;
       // A navigation invalidates a running search: the matches were counted in a
       // document that is gone.
       toolbar.resetFind();
       if (isWebUrl(u)) void rememberUrl(paneId, u);
+      const was = panes.get(paneId);
+      if (was) was.url = u === "about:blank" ? "" : u;
+      syncLiveReload();
     }
     const known = panes.get(paneId);
     if (known) {
@@ -408,8 +517,30 @@ export function renderPane(container, paneCtx) {
         icon = ev.data;
         return publish(name || "Browser", icon);
       case "newWindow":
-        // An extension's own page cannot be a pane's remembered url; see `openPaneAt`.
-        return void (isWebUrl(ev.url) ? openPane(ev.url) : openPaneAt(ev.url).catch(() => {}));
+        // The new pane becomes the window the page opened. An extension's own page
+        // cannot be a remembered url, but adopting it does not need one; see `openPaneAt`.
+        return void (ev.adopt || isWebUrl(ev.url)
+          ? openPane(isWebUrl(ev.url) ? ev.url : "", ev.adopt)
+          : openPaneAt(ev.url)
+        ).catch(() => {});
+      case "audio":
+        return toolbar.setAudio(ev.playing, ev.muted);
+      case "fullscreen":
+        fullscreen = ev.on;
+        glue?.setFullscreen(ev.on);
+        metricsKey.value = "";
+        return pushMetrics();
+      case "download":
+        onDownload(ev.download);
+        if (ev.started) toolbar.showDownloads();
+        return;
+      case "closed":
+        // Its webview is gone. The placement loop must not build it a new one, and the
+        // note covers the last tab, which is the one case closing the pane refuses.
+        glue?.stop();
+        setNote("This window closed itself.");
+        ctx.tabs.closeExtensionPane?.({ panelId: "browser", reuseKey: paneCtx?.reuseKey });
+        return;
       case "key":
         return toolbar.runKey(ev.action);
       case "find":
@@ -431,9 +562,18 @@ export function renderPane(container, paneCtx) {
     // is what reads or downloads the lists: an installed browser nobody has opened
     // makes no network call and holds no engine.
     void sendBlockerRules();
+    adopted = adoptions.has(paneId);
     panes.set(paneId, {
       url,
       title: "",
+      /** Whether the user could point at this page right now. */
+      shown: () => laidOut(stage),
+      isPrivate: () => Boolean(stage.closest("[data-pane-private]")),
+      refreshMetrics: () => {
+        metricsKey.value = "";
+        pushMetrics();
+      },
+      onMention: (on) => toolbar.setMentioning(on),
       // What an agent awaits before driving a pane that has never been on screen.
       wake() {
         glue?.wake();
@@ -453,6 +593,7 @@ export function renderPane(container, paneCtx) {
         // and subscribe to what the page does.
         setNote(null);
         wokeUp();
+        toolbar.webviewReady();
         void installConsole(paneId).catch(() => {
           // The pane still works; `console` is the one action that cannot answer.
         });
@@ -462,25 +603,26 @@ export function renderPane(container, paneCtx) {
           if (!disposed) setNote(`This version of the browser needs a newer TEDI.\n\n${err}`);
         });
       },
+      () => {
+        if (disposed) return;
+        pushMetrics();
+        if (stage.checkVisibility?.({ visibilityProperty: true })) catchUp(paneId);
+      },
     );
 
     // A canvas ZOOM changes the on-screen scale without changing the layout box,
     // so no observer fires for it and the placement loop's own key never
     // notices. This is the only way to see it.
-    metricsTimer = setInterval(() => {
-      if (disposed) return;
-      if (metricsStale.delete(paneId)) metricsKey.value = "";
-      syncMetrics(paneId, stage, metricsKey, userZoom);
-    }, 250);
+    if (!adopted && !isWebUrl(url)) setBlank(true);
   }
 
   void start();
 
   return () => {
     disposed = true;
-    if (metricsTimer) clearInterval(metricsTimer);
     const placing = glue?.stop();
     panes.delete(paneId);
+    syncLiveReload();
     // Deferred, and abandoned if the pane has mounted again by then: see
     // `CLOSE_GRACE_MS`. The remembered url is deliberately NOT forgotten here
     // for the same reason - a view switch would erase the page the user is
@@ -499,6 +641,7 @@ export function renderPane(container, paneCtx) {
         .then(() => ctx.invoke("browser_close", { paneId }))
         .catch(() => {});
     }, CLOSE_GRACE_MS);
+    disposeStartTips();
     toolbar.dispose();
     root.remove();
   };

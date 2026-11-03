@@ -14,7 +14,7 @@
 // adoption ten times, and streamed JPEG frames wherever that window could not
 // go. None of it is needed for a webview the app created.)
 
-import { ctx, isWebUrl } from "./runtime.js";
+import { adoptions, ctx, isWebUrl } from "./runtime.js";
 
 /** Below this a rectangle is not a place to put a webview. A pane caught
  *  mid-relayout measures something like 69x0, and placing a page on that leaves
@@ -24,7 +24,18 @@ const MIN_USABLE_PX = 24;
 /** How often the pane is re-tested for things the app draws over it.
  *  `elementFromPoint` forces layout, so this runs on its own slow clock rather
  *  than once per animation frame. */
-const OVERLAY_INTERVAL_MS = 150;
+const OVERLAY_INTERVAL_MS = 500;
+
+/**
+ * THE LOOP SLOWS DOWN WHEN NOTHING CAN BE MOVING, and that was most of what an idle
+ * window cost. A `requestAnimationFrame` that runs forever keeps the main thread
+ * producing a frame every vsync, and with one running every CSS animation in the app
+ * ticks there too instead of staying on the compositor: measured on two idle panes,
+ * 46% of a core. Anything that can move a pane is an input or a resize, so those buy
+ * this long at frame rate, and otherwise a slow check catches what they cannot see.
+ */
+const FAST_FOR_MS = 700;
+const IDLE_CHECK_MS = 300;
 
 /** How long a failed placement waits before the next attempt. Not the next
  *  frame: a failure that repeats (a refused create, a webview the engine will
@@ -34,7 +45,7 @@ const RETRY_MS = 1000;
 
 /** Overlays worth cutting a hole for: everything Radix portals to `<body>`. */
 const OVERLAY_SELECTOR =
-  '[data-radix-popper-content-wrapper], [role="dialog"], [role="alertdialog"], [role="menu"]';
+  '[data-radix-popper-content-wrapper], [role="dialog"], [role="alertdialog"], [role="menu"], .tb-tip, .tb-find';
 
 /** True on Windows, which is where BOTH platform-specific levers live: window
  *  regions (so an overlay can be a hole rather than a hidden page) and the
@@ -60,7 +71,7 @@ function canCutHoles() {
  *
  * @param {HTMLElement} el
  */
-function laidOut(el) {
+export function laidOut(el) {
   const b = el.getBoundingClientRect();
   if (!el.isConnected || b.width < MIN_USABLE_PX || b.height < MIN_USABLE_PX) return false;
   return (
@@ -209,8 +220,9 @@ function overlayRectsOver(rect) {
  * @param {(err: unknown) => void} onError
  * @param {() => void} onReady Fired once, after the first placement lands - which
  *   is the first moment the webview exists and can be talked to over CDP.
+ * @param {() => void} [onBoxChange] The pane moved, resized, or came back on screen.
  */
-export function holdWebviewOn(paneId, el, getUrl, onError, onReady) {
+export function holdWebviewOn(paneId, el, getUrl, onError, onReady, onBoxChange) {
   let stopped = false;
   let sent = "";
   /**
@@ -234,25 +246,92 @@ export function holdWebviewOn(paneId, el, getUrl, onError, onReady) {
   /** Overlay boxes, refreshed on their own slow clock: `elementFromPoint` and a
    *  full `querySelectorAll` are too heavy for every animation frame. */
   let covers = [];
+  /** The page is in its own fullscreen, so it takes the whole window. */
+  let fullscreen = false;
 
-  const overlayTimer = setInterval(() => {
+  /** The start view is up, so the blank page under it has nothing to show. */
+  let covered = false;
+
+  const readCovers = () => {
     if (stopped || !laidOut(el)) return;
     const r = el.getBoundingClientRect();
     const paneEl = el.closest("[data-pane-leaf]") ?? el;
     covers = [...paneRectsOver(paneEl, r), ...overlayRectsOver(r)];
-  }, OVERLAY_INTERVAL_MS);
+  };
+  const overlayTimer = setInterval(readCovers, OVERLAY_INTERVAL_MS);
+
+  let fastUntil = performance.now() + FAST_FOR_MS;
+  let frame = 0;
+  let timer = 0;
+  const schedule = () => {
+    if (stopped || frame || timer) return;
+    if (performance.now() < fastUntil) {
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        tick();
+      });
+    } else {
+      timer = window.setTimeout(() => {
+        timer = 0;
+        tick();
+      }, IDLE_CHECK_MS);
+    }
+  };
+  const wake = () => {
+    fastUntil = performance.now() + FAST_FOR_MS;
+    if (timer) {
+      clearTimeout(timer);
+      timer = 0;
+    }
+    schedule();
+  };
+  /** A popup measures itself a moment after it mounts, so this looks twice. */
+  const overlaysMoved = () => {
+    readCovers();
+    setTimeout(readCovers, 60);
+    wake();
+  };
+  /** @param {PointerEvent} e */
+  const onPointerMove = (e) => {
+    if (e.buttons) wake();
+  };
+  const pressed = () => {
+    wake();
+    setTimeout(readCovers, 60);
+  };
+  const listening = { capture: true, passive: true };
+  document.addEventListener("tb-overlays", overlaysMoved);
+  document.addEventListener("pointerdown", pressed, listening);
+  document.addEventListener("pointermove", onPointerMove, listening);
+  document.addEventListener("keydown", wake, listening);
+  document.addEventListener("wheel", wake, listening);
+  document.addEventListener("visibilitychange", wake);
+  window.addEventListener("resize", wake);
+  const sizes = new ResizeObserver(wake);
+  sizes.observe(el);
+  // Everything Radix opens is a new child of body.
+  const portals = new MutationObserver(overlaysMoved);
+  portals.observe(document.body, { childList: true });
 
   const tick = () => {
     if (stopped) return;
-    requestAnimationFrame(tick);
+    schedule();
     if (pending || performance.now() < retryAt) return;
 
     const dpr = window.devicePixelRatio || 1;
-    let show = document.visibilityState === "visible" && laidOut(el);
+    const looking = document.visibilityState === "visible" && laidOut(el);
+    let show = looking && !covered;
     let holes = [];
     let bounds = { x: 0, y: 0, width: 1, height: 1 };
 
-    if (show) {
+    if (show && fullscreen) {
+      bounds = {
+        x: 0,
+        y: 0,
+        width: Math.round(window.innerWidth * dpr),
+        height: Math.round(window.innerHeight * dpr),
+      };
+    } else if (show) {
       const r = el.getBoundingClientRect();
       const vis = visibleBox(el, r);
       if (vis.width < 1 || vis.height < 1) {
@@ -307,7 +386,7 @@ export function holdWebviewOn(paneId, el, getUrl, onError, onReady) {
     // NO WEBVIEW UNTIL SOMEONE LOOKS. A workspace restored with ten browser panes
     // in background tabs would otherwise load ten pages at launch, and a webview is
     // the most expensive thing this app makes. An agent asks for one with `wake`.
-    if (!show && !ready && !woken) return;
+    if (!looking && !ready && !woken) return;
 
     const key = show
       ? `${bounds.x},${bounds.y},${bounds.width},${bounds.height}|${holes
@@ -316,6 +395,7 @@ export function holdWebviewOn(paneId, el, getUrl, onError, onReady) {
       : "hidden";
     if (key === sent) return;
     sent = key;
+    wake();
     // Only an http(s) address is handed over. It is used solely to CREATE the
     // webview and the host refuses anything else, so a pane whose live address
     // was an engine error page (`chrome-error://`) or a `blob:` could never be
@@ -329,11 +409,16 @@ export function holdWebviewOn(paneId, el, getUrl, onError, onReady) {
         bounds,
         holes,
         visible: show,
+        adopt: adoptions.get(paneId),
       })
       .then(() => {
-        if (ready || stopped) return;
-        ready = true;
-        onReady();
+        adoptions.delete(paneId);
+        if (stopped) return;
+        if (!ready) {
+          ready = true;
+          onReady();
+        }
+        onBoxChange?.();
       })
       .catch((err) => {
         // Clear the key so a later attempt retries rather than believing it has
@@ -346,7 +431,7 @@ export function holdWebviewOn(paneId, el, getUrl, onError, onReady) {
         pending = null;
       });
   };
-  requestAnimationFrame(tick);
+  schedule();
 
   return {
     // No `invalidate()` here, and there was one: nothing ever called it, and the
@@ -355,19 +440,42 @@ export function holdWebviewOn(paneId, el, getUrl, onError, onReady) {
     // built from PHYSICAL pixels, so the change re-places the pane on its own.
     /** Stop placing, and hand back the placement still in flight so a caller
      *  about to close this pane can wait for it. See `pending`. */
+    /** @param {boolean} on */
+    setFullscreen(on) {
+      fullscreen = on;
+      wake();
+    },
+    /** @param {boolean} on */
+    setCovered(on) {
+      covered = on;
+      wake();
+    },
     /** Create the webview even though the pane is off screen. */
     wake() {
       woken = true;
+      wake();
     },
     /** The webview is gone: the next tick builds a new one and fires `onReady`
      *  again, which re-subscribes it. */
     reset() {
       sent = "";
       ready = false;
+      wake();
     },
     stop() {
       stopped = true;
       clearInterval(overlayTimer);
+      if (frame) cancelAnimationFrame(frame);
+      clearTimeout(timer);
+      sizes.disconnect();
+      portals.disconnect();
+      document.removeEventListener("tb-overlays", overlaysMoved);
+      document.removeEventListener("pointerdown", pressed, listening);
+      document.removeEventListener("pointermove", onPointerMove, listening);
+      document.removeEventListener("keydown", wake, listening);
+      document.removeEventListener("wheel", wake, listening);
+      document.removeEventListener("visibilitychange", wake);
+      window.removeEventListener("resize", wake);
       return pending;
     },
   };
@@ -414,13 +522,20 @@ export function syncMetrics(paneId, el, sentKeyRef, zoom = 1) {
   // `clientWidth` is the LAYOUT width and the rect is the ON-SCREEN width, so
   // their ratio is exactly the canvas transform.
   const onScreen = el.getBoundingClientRect().width || boxWidth;
-  const scale = onScreen / boxWidth;
+  // A layout box of 1195.05 next to a clientWidth of 1195 is not a canvas zoom, and
+  // passing the ratio on rastered the whole page at a scale of 1.00004.
+  const measured = onScreen / boxWidth;
+  const scale = Math.abs(measured - 1) < 0.01 ? 1 : measured;
   const z = zoom > 0 ? zoom : 1;
   // The viewport the PAGE gets. At 200% it is half the pane, which is why twice
   // as much of the page fits into each CSS pixel of it.
   const width = Math.max(1, Math.round(boxWidth / z));
   const height = Math.max(1, Math.round(boxHeight / z));
-  const key = `${width}x${height}@${(scale * z).toFixed(3)}x${dpr}`;
+  // UNSCALED, THE PAGE GETS THE WEBVIEW ITSELF. An override is only for a page that must
+  // lay out at another size than it is drawn, and it pins the viewport to a number that
+  // lags a resize by a tick, while the engine's own viewport is the pane by definition.
+  const native = scale === 1 && z === 1;
+  const key = native ? "native" : `${width}x${height}@${(scale * z).toFixed(3)}x${dpr}`;
   if (key === sentKeyRef.value) return;
   sentKeyRef.value = key;
 
@@ -436,12 +551,14 @@ export function syncMetrics(paneId, el, sentKeyRef, zoom = 1) {
   }
   void import("./cdp.js")
     .then(({ cdp }) =>
-      cdp(paneId, "Emulation.setDeviceMetricsOverride", {
-        width,
-        height,
-        deviceScaleFactor: scale * z * dpr,
-        mobile: false,
-      }),
+      native
+        ? cdp(paneId, "Emulation.clearDeviceMetricsOverride")
+        : cdp(paneId, "Emulation.setDeviceMetricsOverride", {
+            width,
+            height,
+            deviceScaleFactor: scale * z * dpr,
+            mobile: false,
+          }),
     )
     .catch(failed);
 }

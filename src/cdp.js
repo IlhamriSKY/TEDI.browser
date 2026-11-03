@@ -29,9 +29,10 @@ const CDP_TIMEOUT_MS = 30_000;
  * @param {string} paneId
  * @param {string} method
  * @param {Record<string, unknown>} [params]
+ * @param {string} [session] A session from `Target.attachToTarget`, to reach a worker.
  * @returns {Promise<any>}
  */
-export async function cdp(paneId, method, params) {
+export async function cdp(paneId, method, params, session) {
   let timer;
   const deadline = new Promise((_, reject) => {
     timer = setTimeout(
@@ -53,6 +54,7 @@ export async function cdp(paneId, method, params) {
           paneId,
           method,
           params: params ? JSON.stringify(params) : undefined,
+          session,
         }),
         deadline,
       ])

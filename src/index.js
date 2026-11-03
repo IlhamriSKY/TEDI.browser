@@ -19,6 +19,14 @@ import { ctx, setCtx, openPane, panes } from "./runtime.js";
 import { sendBlockerRules } from "./extensions-ui.js";
 import { renderPane } from "./ui.js";
 import { TOOLS, runTool } from "./tools.js";
+import { registerMentions } from "./mention.js";
+import { watchLook } from "./look.js";
+import { startLiveReload } from "./live.js";
+
+/** @type {(() => void) | undefined} */
+let stopLook;
+/** @type {(() => void) | undefined} */
+let stopLive;
 
 /** @param {import("../tedi").ExtensionContext} context */
 export async function activate(context) {
@@ -38,6 +46,9 @@ export async function activate(context) {
   for (const tool of TOOLS) ctx.registerAiToolHandler(tool.name, runTool);
 
   ctx.registerCommandHandler("tedi.browser.open", () => void openPane());
+  registerMentions();
+  stopLook = watchLook();
+  stopLive = startLiveReload();
 
   // Sends nothing until a pane has asked once: `browser_blocker` is what loads lists,
   // and a setting changed with no pane open will be read when one opens anyway.
@@ -47,6 +58,8 @@ export async function activate(context) {
 }
 
 export async function deactivate() {
+  stopLook?.();
+  stopLive?.();
   // Nothing to tear down. Each pane closes its own webview when it unmounts, and
   // unmounting is exactly what disabling this extension does to every pane it
   // owns. There is no process to stop, which is the point.

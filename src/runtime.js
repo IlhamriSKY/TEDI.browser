@@ -35,14 +35,27 @@ const URLS_KEY = "paneUrls";
 export const isWebUrl = (url) => typeof url === "string" && /^https?:\/\//i.test(url);
 
 /**
- * Panes whose page-size override has to be sent again although their box did
- * not move. The pane re-sends it only when its own key changes, so the agent's
- * `viewport` reset, which clears the override from outside, left a canvas-scaled
- * or zoomed pane at the engine's default size until the next resize.
+ * Whether a page is served from this machine or this network, so its code may well be
+ * the folder that is open. `.test` and `.local` are what local stacks hand out.
  *
- * @type {Set<string>}
+ * @param {unknown} url
  */
-export const metricsStale = new Set();
+export function isLocalUrl(url) {
+  if (!isWebUrl(url)) return false;
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return (
+      host === "localhost" ||
+      host === "0.0.0.0" ||
+      host === "[::1]" ||
+      /\.(?:localhost|test|local)$/.test(host) ||
+      /^(?:127\.|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(host)
+    );
+  } catch {
+    return false;
+  }
+}
+
 
 /**
  * Panes this extension currently has mounted, and what they are showing.
@@ -54,9 +67,16 @@ export const metricsStale = new Set();
  * tab strip and the pane had to track which of its tabs was in front. A webview
  * has no tab strip, so none of that has anything to track.
  *
- * @type {Map<string, { url: string, title: string, wake?: () => Promise<void> }>}
+ * @type {Map<string, { url: string, title: string, shown?: () => boolean, isPrivate?: () => boolean, onMention?: (on: boolean) => void, refreshMetrics?: () => void, staleSource?: "full" | "soft", wake?: () => Promise<void> }>}
  */
 export const panes = new Map();
+
+/** Something over the page just opened or closed: cut its hole now, not on the next
+ *  slow tick, or it shows up a beat after the click. */
+export const overlaysChanged = () => document.dispatchEvent(new Event("tb-overlays"));
+
+/** Which waiting `window.open` a new pane is to become, until its first placement. */
+export const adoptions = new Map();
 
 /**
  * Mint a pane id.
@@ -164,9 +184,10 @@ export async function openPaneAt(url) {
   return paneId;
 }
 
-export async function openPane(url = "") {
+export async function openPane(url = "", adopt = 0) {
   const paneId = await nextPaneId();
   if (url) await rememberUrl(paneId, url);
+  if (adopt) adoptions.set(paneId, adopt);
   ctx.tabs.openExtensionPane({
     panelId: "browser",
     title: "Browser",

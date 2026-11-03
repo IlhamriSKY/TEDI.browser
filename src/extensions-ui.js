@@ -9,7 +9,7 @@
 // first, and what it asks for is shown here. Only the Install button installs it, so
 // neither a page nor an agent driving the browser tool can get one in on its own.
 
-import { evaluate } from "./cdp.js";
+import { cdp, evaluate } from "./cdp.js";
 import { ctx, openPaneAt } from "./runtime.js";
 
 /** A link or id for a Chrome Web Store listing, read off a page's address. */
@@ -21,12 +21,53 @@ export const storeIdOf = (url) => STORE_PAGE.exec(url || "")?.[1] ?? "";
 /** @param {unknown} err */
 const message = (err) => (err instanceof Error ? err.message : String(err));
 
+/** Extensions pinned to the toolbar, in the order they were pinned. */
+const PINS_KEY = "pinnedExtensions";
+/** Long enough for a slow click on a pin, short enough not to eat a real reopen. */
+const TOGGLE_MS = 400;
+/** One redraw per open pane. */
+const pinListeners = new Set();
+
+async function readPins() {
+  const pins = await ctx.storage.get(PINS_KEY).catch(() => null);
+  return Array.isArray(pins) ? pins.filter((id) => typeof id === "string") : [];
+}
+
+/** What a pinned extension's button should say about the page in this window. */
+const BADGE_SCRIPT = (windowId) => `(async () => {
+  const [tab] = await chrome.tabs.query({ active: true, windowId: ${windowId} });
+  const on = tab ? { tabId: tab.id } : {};
+  const [text, color, title] = await Promise.all([
+    chrome.action.getBadgeText(on),
+    chrome.action.getBadgeBackgroundColor(on),
+    chrome.action.getTitle(on),
+  ]);
+  return JSON.stringify({ text, color, title });
+})()`;
+
+/** How long after a page settles to look: when it stops loading, and again for an
+ *  extension that counts as it goes. */
+const BADGE_AFTER_MS = [1200, 5000];
+
+const repaintPins = () => {
+  for (const paint of pinListeners) void paint();
+};
+
+/** @param {string} id @param {boolean} pinned */
+async function setPinned(id, pinned) {
+  const pins = await readPins();
+  const next = pins.filter((p) => p !== id);
+  await ctx.storage.set(PINS_KEY, pinned ? [...next, id] : next);
+  repaintPins();
+}
+
 /**
  * @param {string} paneId
  * @param {{ icon: (name: string, size?: number) => SVGElement,
  *           button: Function,
  *           anchorEl: () => HTMLElement,
  *           panel: HTMLElement,
+ *           pins: HTMLElement,
  *           onClose: () => void }} ui
  */
 export function createExtensionsPanel(paneId, ui) {
@@ -66,9 +107,113 @@ export function createExtensionsPanel(paneId, ui) {
     note.hidden = !text;
   };
 
+  /** @param {any} ext @param {number} size */
+  const extIcon = (ext, size) => {
+    if (!ext.icon) return icon("puzzle", size);
+    const img = document.createElement("img");
+    img.src = ext.icon;
+    img.alt = "";
+    img.width = size;
+    img.height = size;
+    return img;
+  };
+
+  /** Redraw the buttons on the toolbar. Every pane shares one list. */
+  async function paintPins() {
+    const [all, pinned] = await Promise.all([
+      /** @type {Promise<any[]>} */ (ctx.invoke("browser_ext_list").catch(() => [])),
+      readPins(),
+    ]);
+    ui.pins.replaceChildren(
+      ...pinned.flatMap((id) => {
+        const ext = all.find((e) => e.id === id);
+        if (!ext?.enabled) return [];
+        const pin = button("puzzle", ext.name, () => void openPopup(ext, pin));
+        pin.replaceChildren(extIcon(ext, 14));
+        pin.classList.add("tb-pin");
+        pin.dataset.ext = ext.id;
+        return [pin];
+      }),
+    );
+    readBadgesSoon();
+  }
+
+  /**
+   * Ask each pinned extension's worker what its button says.
+   *
+   * NO HIDDEN PAGE PER EXTENSION, which is what a badge usually costs: the worker is
+   * already a DevTools target, so reading it adds no renderer. A worker that is asleep
+   * cannot be asked, but one that is asleep has not changed anything either, so its
+   * last answer stands.
+   */
+  async function readBadges() {
+    const pins = /** @type {HTMLElement[]} */ ([...ui.pins.children]);
+    if (!pins.length || !ui.pins.checkVisibility?.({ visibilityProperty: true })) return;
+    const [{ targetInfos = [] }, { windowId }] = await Promise.all([
+      cdp(paneId, "Target.getTargets"),
+      cdp(paneId, "Browser.getWindowForTarget"),
+    ]);
+    for (const pin of pins) {
+      const target = targetInfos.find(
+        (t) =>
+          t.type === "service_worker" && t.url.startsWith(`chrome-extension://${pin.dataset.ext}/`),
+      );
+      if (!target) continue;
+      const { sessionId } = await cdp(paneId, "Target.attachToTarget", {
+        targetId: target.targetId,
+        flatten: true,
+      });
+      try {
+        const res = await cdp(
+          paneId,
+          "Runtime.evaluate",
+          { expression: BADGE_SCRIPT(windowId), returnByValue: true, awaitPromise: true },
+          sessionId,
+        );
+        if (res?.result?.value) paintBadge(pin, JSON.parse(res.result.value));
+      } finally {
+        await cdp(paneId, "Target.detachFromTarget", { sessionId }).catch(() => {});
+      }
+    }
+  }
+
+  /** @param {HTMLElement} pin @param {{ text: string, color: number[], title: string }} state */
+  function paintBadge(pin, { text, color, title }) {
+    let badge = /** @type {HTMLElement | null} */ (pin.querySelector(".tb-pin-badge"));
+    if (!text) {
+      badge?.remove();
+    } else {
+      if (!badge) {
+        badge = document.createElement("span");
+        badge.className = "tb-pin-badge";
+        pin.appendChild(badge);
+      }
+      badge.textContent = text.slice(0, 4);
+      if (Array.isArray(color)) {
+        const [r, g, b] = color;
+        badge.style.background = `rgb(${r} ${g} ${b})`;
+      }
+    }
+    if (title) {
+      pin.dataset.tooltip = title;
+      pin.setAttribute("aria-label", text ? `${title} (${text})` : title);
+    }
+  }
+
+  /** @type {ReturnType<typeof setTimeout>[]} */
+  let badgeTimers = [];
+  function readBadgesSoon() {
+    for (const timer of badgeTimers) clearTimeout(timer);
+    badgeTimers = BADGE_AFTER_MS.map((ms) =>
+      setTimeout(() => void readBadges().catch(() => {}), ms),
+    );
+  }
+  pinListeners.add(paintPins);
+
   /** Replace the list with what is installed now. */
   async function paint() {
     const all = /** @type {any[]} */ (await ctx.invoke("browser_ext_list").catch(() => []));
+    const pinned = await readPins();
     list.replaceChildren();
     if (!all.length) {
       const empty = document.createElement("div");
@@ -76,11 +221,11 @@ export function createExtensionsPanel(paneId, ui) {
       empty.textContent = "No extensions yet.";
       list.appendChild(empty);
     }
-    for (const ext of all) list.appendChild(row(ext));
+    for (const ext of all) list.appendChild(row(ext, pinned.includes(ext.id)));
   }
 
-  /** @param {any} ext */
-  function row(ext) {
+  /** @param {any} ext @param {boolean} pinned */
+  function row(ext, pinned) {
     const el = document.createElement("div");
     el.className = "tb-ext-row";
     if (!ext.enabled) el.classList.add("tb-ext-off");
@@ -89,25 +234,30 @@ export function createExtensionsPanel(paneId, ui) {
     open.type = "button";
     open.className = "tb-ext-open";
     open.setAttribute("role", "menuitem");
-    open.title = ext.popup || ext.clickable
+    open.dataset.tooltip = ext.popup || ext.clickable
       ? `Open ${ext.name}`
       : `${ext.name} has no button. It works on the page by itself.`;
+    open.setAttribute("aria-description", open.dataset.tooltip);
     open.disabled = !ext.enabled || !(ext.popup || ext.clickable);
-    if (ext.icon) {
-      const img = document.createElement("img");
-      img.src = ext.icon;
-      img.alt = "";
-      img.width = 16;
-      img.height = 16;
-      open.appendChild(img);
-    } else {
-      open.appendChild(icon("puzzle", 14));
-    }
+    open.appendChild(extIcon(ext, 16));
     const name = document.createElement("span");
     name.textContent = ext.name;
     open.appendChild(name);
     open.onclick = () => void openPopup(ext);
     el.appendChild(open);
+
+    const pin = button(
+      pinned ? "pin-off" : "pin",
+      pinned ? `Unpin ${ext.name} from the toolbar` : `Pin ${ext.name} to the toolbar`,
+      async () => {
+        await setPinned(ext.id, !pinned);
+        void paint();
+      },
+      { size: 12 },
+    );
+    pin.classList.toggle("tb-on", pinned);
+    // A button that can never do anything has no business on the toolbar.
+    pin.disabled = !ext.enabled || !(ext.popup || ext.clickable);
 
     const settings = button("settings", `${ext.name} settings`, () => {
       ui.onClose();
@@ -122,30 +272,44 @@ export function createExtensionsPanel(paneId, ui) {
           .invoke("browser_ext_set_enabled", { id: ext.id, enabled: !ext.enabled })
           .catch((err) => say(message(err)));
         void paint();
+        repaintPins();
       },
       { size: 12 },
     );
     const remove = button("x", `Remove ${ext.name}`, async () => {
       await ctx.invoke("browser_ext_remove", { id: ext.id }).catch((err) => say(message(err)));
+      await setPinned(ext.id, false);
       void paint();
     }, { size: 12 });
-    el.append(settings, toggle, remove);
+    el.append(pin, settings, toggle, remove);
     return el;
   }
 
   /** Whether this pane's popup is up. A click or a key in the app closes it: it is a
    *  surface over the page, and it may never have had the focus to lose. */
   let popupOpen = false;
+  /** Which popup is up, and which one a press just closed. That press is also the
+   *  click on its own pin, which would otherwise open it straight back up. */
+  let popupId = "";
+  let closedId = "";
+  let closedAt = 0;
   const closePopup = () => {
     if (!popupOpen) return;
     popupOpen = false;
+    closedId = popupId;
+    closedAt = Date.now();
+    readBadgesSoon();
     document.removeEventListener("pointerdown", closePopup, true);
     document.removeEventListener("keydown", closePopup, true);
     void ctx.invoke("browser_ext_popup_close").catch(() => {});
   };
 
-  /** @param {any} ext */
-  async function openPopup(ext) {
+  /** @param {any} ext @param {HTMLElement} [anchorEl] What it hangs off. */
+  async function openPopup(ext, anchorEl = ui.anchorEl()) {
+    if (closedId === ext.id && Date.now() - closedAt < TOGGLE_MS) {
+      closedId = "";
+      return;
+    }
     if (!ext.popup) {
       ui.onClose();
       await ctx
@@ -155,7 +319,7 @@ export function createExtensionsPanel(paneId, ui) {
     }
     // Measured before the panel closes: it is what the popup hangs off.
     const dpr = window.devicePixelRatio || 1;
-    const box = ui.anchorEl().getBoundingClientRect();
+    const box = anchorEl.getBoundingClientRect();
     const anchor = {
       right: Math.round(box.right * dpr),
       top: Math.round(box.bottom * dpr),
@@ -167,6 +331,7 @@ export function createExtensionsPanel(paneId, ui) {
     try {
       await ctx.invoke("browser_ext_popup", { paneId, url: ext.popup, anchor });
       popupOpen = true;
+      popupId = ext.id;
       document.addEventListener("pointerdown", closePopup, true);
       document.addEventListener("keydown", closePopup, true);
     } catch (err) {
@@ -272,6 +437,13 @@ export function createExtensionsPanel(paneId, ui) {
     paint,
     prepare,
     closePopup,
+    paintPins,
+    readBadgesSoon,
+    dispose() {
+      for (const timer of badgeTimers) clearTimeout(timer);
+      pinListeners.delete(paintPins);
+      closePopup();
+    },
     reset() {
       say("");
       review.hidden = true;
@@ -348,14 +520,37 @@ export async function clearHides(host) {
  * a DevTools call has a 30 second deadline and choosing can take longer than that.
  */
 const PICK_SLOT = 'globalThis[Symbol.for("tedi.pick")]';
-export const PICKER_SCRIPT = `(() => {
+/** Where the picked element waits for whoever asked. Apart from the slot, because the
+ *  slot is read with JSON.stringify and a framework's element does not survive that. */
+export const PICKED_ELEMENT = 'globalThis[Symbol.for("tedi.picked")]';
+
+/** The app's primary colour, spelled so a page can draw it: a page has none of the
+ *  app's variables, and a theme decides whether this is a hex or an oklch(). */
+function themeColor(name, fallback) {
+  const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return value && CSS.supports("color", value) ? value : fallback;
+}
+
+/** @param {string} color @param {string} ink The text colour that reads on it. */
+export const pickerScript = (color, ink) => `(() => {
+  ${PICK_SLOT}?.cancel?.();
+  const color = ${JSON.stringify(color)};
+  const ink = ${JSON.stringify(ink)};
   const slot = { done: false, value: null };
   ${PICK_SLOT} = slot;
   const resolve = (value) => { slot.value = value; slot.done = true; };
   const box = document.createElement("div");
-  box.style.cssText = "position:fixed;z-index:2147483647;pointer-events:none;background:rgba(220,38,38,.25);outline:2px solid #dc2626;display:none";
-  document.documentElement.appendChild(box);
+  box.style.cssText = "position:fixed;z-index:2147483647;pointer-events:none;box-sizing:border-box;display:none;transition:left .08s,top .08s,width .08s,height .08s";
+  box.style.border = "1px solid " + color;
+  box.style.background = "color-mix(in srgb, " + color + " 12%, transparent)";
+  const label = document.createElement("div");
+  label.style.cssText = "position:fixed;z-index:2147483647;pointer-events:none;display:none;padding:0 6px;font:11px/16px ui-monospace,Consolas,monospace;white-space:nowrap";
+  label.style.background = color;
+  label.style.color = ink;
+  document.documentElement.append(box, label);
   let target = null;
+  /** Where ArrowUp came from, so ArrowDown can go back. */
+  const trail = [];
   const selectorOf = (el) => {
     const parts = [];
     for (let node = el; node && node.nodeType === 1 && node !== document.documentElement; node = node.parentElement) {
@@ -374,26 +569,66 @@ export const PICKER_SCRIPT = `(() => {
     }
     return parts.join(" > ");
   };
+  const paint = () => {
+    if (!target || target === document.documentElement || target === document.body) {
+      box.style.display = label.style.display = "none";
+      return;
+    }
+    const r = target.getBoundingClientRect();
+    Object.assign(box.style, { display: "block", left: r.left + "px", top: r.top + "px", width: r.width + "px", height: r.height + "px" });
+    const first = [...target.classList][0];
+    label.textContent = target.localName + (target.id ? "#" + target.id : first ? "." + first : "") + "  " + Math.round(r.width) + "\u00d7" + Math.round(r.height);
+    label.style.display = "block";
+    label.style.left = Math.max(0, Math.min(r.left, innerWidth - label.offsetWidth)) + "px";
+    label.style.top = (r.top >= 16 ? r.top - 16 : r.top) + "px";
+  };
   const done = (value) => {
     clearTimeout(timer);
     for (const [name, fn] of handlers) removeEventListener(name, fn, true);
     box.remove();
+    label.remove();
     resolve(value);
+  };
+  const choose = () => {
+    const hit = target && target !== document.body && target !== document.documentElement ? target : null;
+    ${PICKED_ELEMENT} = hit;
+    done(hit ? selectorOf(hit) : null);
   };
   const eat = (e) => { e.preventDefault(); e.stopImmediatePropagation(); };
   const handlers = [
     ["mousemove", (e) => {
-      target = document.elementFromPoint(e.clientX, e.clientY);
-      if (!target || target === document.documentElement || target === document.body) { box.style.display = "none"; return; }
-      const r = target.getBoundingClientRect();
-      box.style.cssText += ";display:block;left:" + r.left + "px;top:" + r.top + "px;width:" + r.width + "px;height:" + r.height + "px";
+      let hit = document.elementFromPoint(e.clientX, e.clientY);
+      while (hit?.shadowRoot) {
+        const inner = hit.shadowRoot.elementFromPoint(e.clientX, e.clientY);
+        if (!inner || inner === hit) break;
+        hit = inner;
+      }
+      if (hit === target || trail.includes(hit)) return;
+      trail.length = 0;
+      target = hit;
+      paint();
     }],
-    ["click", (e) => { eat(e); done(target && target !== document.body ? selectorOf(target) : null); }],
+    ["scroll", paint],
+    ["click", (e) => { eat(e); choose(); }],
     ["mousedown", eat],
     ["mouseup", eat],
-    ["keydown", (e) => { if (e.key === "Escape") { eat(e); done(null); } }],
+    ["keydown", (e) => {
+      if (e.key === "Escape") { eat(e); done(null); }
+      else if (e.key === "Enter") { eat(e); choose(); }
+      else if (e.key === "ArrowUp" && target?.parentElement && target.parentElement !== document.documentElement) {
+        eat(e);
+        trail.push(target);
+        target = target.parentElement;
+        paint();
+      } else if (e.key === "ArrowDown" && trail.length) {
+        eat(e);
+        target = trail.pop();
+        paint();
+      }
+    }],
   ];
   for (const [name, fn] of handlers) addEventListener(name, fn, true);
+  slot.cancel = () => done(null);
   const timer = setTimeout(() => done(null), 120000);
 })()`;
 
@@ -406,7 +641,7 @@ export const PICKER_SCRIPT = `(() => {
  * @returns {Promise<string | null>}
  */
 export async function pickElement(paneId) {
-  await evaluate(paneId, PICKER_SCRIPT);
+  await evaluate(paneId, pickerScript(themeColor("--primary", "#3b82f6"), themeColor("--primary-foreground", "#fff")));
   const giveUpAt = Date.now() + 125_000;
   while (Date.now() < giveUpAt) {
     await new Promise((r) => setTimeout(r, 250));
@@ -417,6 +652,9 @@ export async function pickElement(paneId) {
   }
   return null;
 }
+
+/** Stop a pick that is running. @param {string} paneId */
+export const cancelPick = (paneId) => evaluate(paneId, `${PICK_SLOT}?.cancel?.()`).catch(() => {});
 
 /** @param {string} selector Hide it now, without a reload. */
 export const hideNowScript = (selector) => `(() => {

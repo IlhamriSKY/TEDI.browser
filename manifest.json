@@ -13,6 +13,7 @@
     "tabs:open",
     "settings:read",
     "settings:write",
+    "ai:context",
     "invoke:browser_place",
     "invoke:browser_close",
     "invoke:browser_navigate",
@@ -23,6 +24,12 @@
     "invoke:browser_find",
     "invoke:browser_focus",
     "invoke:browser_devtools",
+    "invoke:browser_action",
+    "invoke:browser_look",
+    "invoke:fs_watch",
+    "invoke:browser_downloads",
+    "invoke:browser_download_action",
+    "invoke:browser_download_reveal",
     "invoke:browser_blocker",
     "invoke:browser_blocked_count",
     "invoke:browser_ext_prepare",
@@ -112,6 +119,13 @@
         "type": "boolean",
         "label": "Block ads and trackers",
         "description": "Stops requests matched by EasyList and EasyPrivacy, downloaded from easylist.to when a pane first opens. Pages on this machine (localhost) are never blocked.",
+        "default": true
+      },
+      {
+        "id": "liveReload",
+        "type": "boolean",
+        "label": "Reload local pages on save",
+        "description": "A page served from this machine reloads when a source file in the open folder changes. A page with hot reload updates by itself and is left alone.",
         "default": true
       }
     ]

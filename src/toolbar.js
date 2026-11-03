@@ -37,7 +37,10 @@
 // every time a pane is opened. It also answers with an EMPTY span until its lazy
 // chunk lands, which is a blank toolbar on first paint.
 
-import { ctx, openPane } from "./runtime.js";
+import { ctx, openPane, overlaysChanged } from "./runtime.js";
+import { createDownloadsPanel } from "./downloads.js";
+import { canMention, mentionPage } from "./mention.js";
+import { installTooltips } from "./tooltip.js";
 import {
   addHide,
   clearHides,
@@ -124,6 +127,68 @@ const ICONS = {
       "M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z",
     ],
   ],
+  pin: [
+    ["path", "M12 17v5"],
+    [
+      "path",
+      "M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z",
+    ],
+  ],
+  "pin-off": [
+    ["path", "M12 17v5"],
+    ["path", "M15 9.34V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H7.89"],
+    ["path", "m2 2 20 20"],
+    ["path", "M9 9v1.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h11"],
+  ],
+  "volume-2": [
+    [
+      "path",
+      "M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z",
+    ],
+    ["path", "M16 9a5 5 0 0 1 0 6"],
+    ["path", "M19.364 18.364a9 9 0 0 0 0-12.728"],
+  ],
+  "volume-x": [
+    [
+      "path",
+      "M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z",
+    ],
+    ["path", "M22 9l-6 6"],
+    ["path", "M16 9l6 6"],
+  ],
+  printer: [
+    ["path", "M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"],
+    ["path", "M6 9V3a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v6"],
+    ["path", "M7 14h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1z"],
+  ],
+  download: [
+    ["path", "M12 15V3"],
+    ["path", "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"],
+    ["path", "m7 10 5 5 5-5"],
+  ],
+  save: [
+    [
+      "path",
+      "M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z",
+    ],
+    ["path", "M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"],
+    ["path", "M7 3v4a1 1 0 0 0 1 1h7"],
+  ],
+  pause: [
+    ["rect", 14, 3, 5, 18, 1],
+    ["rect", 5, 3, 5, 18, 1],
+  ],
+  play: [["path", "M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"]],
+  "folder-open": [
+    [
+      "path",
+      "m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2",
+    ],
+  ],
+  "at-sign": [
+    ["circle", 12, 12, 4],
+    ["path", "M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"],
+  ],
   puzzle: [
     [
       "path",
@@ -184,7 +249,7 @@ const ICONS = {
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 /** Build one lucide glyph as a real SVG element. */
-function icon(name, size = 14) {
+export function icon(name, size = 14) {
   const svg = document.createElementNS(SVG_NS, "svg");
   for (const [k, v] of Object.entries(SVG_ATTRS)) svg.setAttribute(k, v);
   svg.setAttribute("width", String(size));
@@ -244,7 +309,7 @@ const BOOKMARK_CAP = 30;
 
 /** Everything starred, oldest first, and never a throw: a menu that will not
  *  open because storage hiccuped is worse than a menu with no bookmarks. */
-async function readBookmarks() {
+export async function readBookmarks() {
   try {
     const all = await ctx.storage.get(BOOKMARKS_KEY);
     return Array.isArray(all) ? all.filter((b) => b && typeof b.url === "string") : [];
@@ -259,7 +324,7 @@ function button(glyph, title, onClick, { size = 14 } = {}) {
   const b = document.createElement("button");
   b.type = "button";
   b.className = "tb-btn";
-  b.title = title;
+  b.dataset.tooltip = title;
   b.setAttribute("aria-label", title);
   b.tabIndex = -1;
   b.appendChild(icon(glyph, size));
@@ -271,7 +336,7 @@ function button(glyph, title, onClick, { size = 14 } = {}) {
  *  two elements fighting over the same slot. */
 function setGlyph(btn, glyph, title) {
   btn.replaceChildren(icon(glyph));
-  btn.title = title;
+  btn.dataset.tooltip = title;
   btn.setAttribute("aria-label", title);
 }
 
@@ -327,6 +392,7 @@ async function findOnPage(paneId, query, backwards) {
 export function createToolbar(paneId, opts = {}) {
   const root = document.createElement("div");
   root.className = "tb-chrome";
+  const disposeTooltips = installTooltips(root);
   const el = document.createElement("div");
   el.className = "tb-bar";
   root.appendChild(el);
@@ -426,7 +492,8 @@ export function createToolbar(paneId, opts = {}) {
   const setSecurity = (value) => {
     lock.replaceChildren();
     lock.className = "tb-lock";
-    lock.removeAttribute("title");
+    delete lock.dataset.tooltip;
+    lock.removeAttribute("aria-label");
     if (!value) return;
     let scheme = "";
     try {
@@ -436,11 +503,13 @@ export function createToolbar(paneId, opts = {}) {
     }
     if (scheme === "https:") {
       lock.classList.add("tb-secure");
-      lock.title = "This page was served over an encrypted connection";
+      lock.dataset.tooltip = "This page was served over an encrypted connection";
+      lock.setAttribute("aria-label", lock.dataset.tooltip);
       lock.appendChild(icon("lock", 11));
     } else if (scheme === "http:") {
       lock.classList.add("tb-insecure");
-      lock.title = "Not secure: this page was served over plain HTTP";
+      lock.dataset.tooltip = "Not secure: this page was served over plain HTTP";
+      lock.setAttribute("aria-label", lock.dataset.tooltip);
       lock.appendChild(icon("triangle-alert", 11));
     }
   };
@@ -460,7 +529,11 @@ export function createToolbar(paneId, opts = {}) {
     }
     if (e.key !== "Enter") return;
     e.preventDefault();
-    const target = resolveAddress(url.value, engine, customTemplate);
+    goTo(url.value);
+  };
+  /** @param {string} typed An address or a search. */
+  const goTo = (typed) => {
+    const target = resolveAddress(typed, engine, customTemplate);
     if (!target) return;
     // Routed through the host rather than `Page.navigate` so the refusals the
     // host enforces - the app's own origin above all - apply to a typed address
@@ -495,6 +568,24 @@ export function createToolbar(paneId, opts = {}) {
     toggleExtensions();
   });
   const findBtn = button("search", "Find on page", () => toggleFind());
+  const mentionBtn = button("at-sign", "Show part of this page to the AI", () => {
+    void mentionPage(paneId);
+  });
+  // Only there while the page has something to silence, as on a browser's tab.
+  let muted = false;
+  const audioBtn = button("volume-2", "Mute this page", () => {
+    void ctx.invoke("browser_action", { paneId, action: muted ? "unmute" : "mute" }).catch(() => {});
+  });
+  audioBtn.hidden = true;
+  // Only there once something has been downloaded, and in the accent while one runs.
+  const downloadBtn = button("download", "Downloads", (e) => {
+    e.stopPropagation();
+    toggleDownloads();
+  });
+  downloadBtn.hidden = true;
+  /** Pinned extensions, filled by the extensions panel. */
+  const pins = document.createElement("div");
+  pins.className = "tb-pins";
   const menuBtn = button("ellipsis-vertical", "More", (e) => {
     e.stopPropagation();
     toggleMenu();
@@ -502,7 +593,11 @@ export function createToolbar(paneId, opts = {}) {
   // Both need a DevTools Protocol to do anything, and only Windows has one.
   // Hidden rather than disabled: a control that can never work on this machine
   // is not a state of the control, it is not part of this build.
-  if (driveable) el.append(extBtn, findBtn);
+  if (driveable) {
+    el.append(audioBtn, downloadBtn, pins, extBtn);
+    if (canMention()) el.append(mentionBtn);
+    el.append(findBtn);
+  }
   el.appendChild(menuBtn);
 
   /**
@@ -527,14 +622,45 @@ export function createToolbar(paneId, opts = {}) {
   extPanel.setAttribute("role", "menu");
   extPanel.hidden = true;
   root.appendChild(extPanel);
+  const downloadPanel = document.createElement("div");
+  downloadPanel.className = "tb-menu tb-ext";
+  downloadPanel.setAttribute("role", "menu");
+  downloadPanel.hidden = true;
+  root.appendChild(downloadPanel);
+  const downloadsUi = createDownloadsPanel({
+    button,
+    panel: downloadPanel,
+    onChange: ({ any, running }) => {
+      downloadBtn.hidden = !any;
+      downloadBtn.classList.toggle("tb-active", running);
+    },
+  });
+  const closeDownloads = () => {
+    downloadPanel.hidden = true;
+    downloadBtn.classList.remove("tb-on");
+    overlaysChanged();
+  };
+  /** @param {boolean} [next] */
+  function toggleDownloads(next) {
+    const show = next ?? downloadPanel.hidden;
+    if (!show) return closeDownloads();
+    closeMenu();
+    closeExtensions();
+    downloadPanel.hidden = false;
+    downloadsUi.paint();
+    downloadBtn.classList.add("tb-on");
+    overlaysChanged();
+  }
   const closeExtensions = () => {
     extPanel.hidden = true;
     extBtn.classList.remove("tb-on");
+    overlaysChanged();
   };
   const extensions = createExtensionsPanel(paneId, {
     icon,
     button,
     panel: extPanel,
+    pins,
     anchorEl: () => extBtn,
     onClose: closeExtensions,
   });
@@ -543,17 +669,20 @@ export function createToolbar(paneId, opts = {}) {
     const show = next ?? extPanel.hidden;
     if (!show) return closeExtensions();
     closeMenu();
+    closeDownloads();
     extensions.reset();
     void extensions.paint();
     extPanel.hidden = false;
     extBtn.classList.add("tb-on");
+    overlaysChanged();
   }
 
   let zoomIndex = ZOOM_DEFAULT;
   const zoomLabel = document.createElement("button");
   zoomLabel.type = "button";
   zoomLabel.className = "tb-zoom-value";
-  zoomLabel.title = "Reset zoom to 100%";
+  zoomLabel.dataset.tooltip = "Reset zoom to 100%";
+  zoomLabel.setAttribute("aria-description", zoomLabel.dataset.tooltip);
 
   const applyZoom = (next) => {
     const clamped = Math.min(ZOOM_STEPS.length - 1, Math.max(0, next));
@@ -642,7 +771,8 @@ export function createToolbar(paneId, opts = {}) {
       go.className = "tb-mark-go";
       go.tabIndex = -1;
       go.textContent = mark.title || mark.url;
-      go.title = mark.url;
+      go.dataset.tooltip = mark.url;
+      go.setAttribute("aria-description", mark.url);
       go.setAttribute("role", "menuitem");
       go.onclick = () => {
         closeMenu();
@@ -673,6 +803,11 @@ export function createToolbar(paneId, opts = {}) {
     if (current) void navigator.clipboard?.writeText(current).catch(() => {});
   });
   const newPaneItem = menuItem("square-plus", "New browser pane", () => void openPane());
+  const pageAction = (action) => () =>
+    void ctx.invoke("browser_action", { paneId, action }).catch(() => {});
+  const printItem = menuItem("printer", "Print", pageAction("print"));
+  const saveItem = menuItem("save", "Save page as", pageAction("saveAs"));
+  const downloadsItem = menuItem("download", "Downloads", () => toggleDownloads(true));
   const devtoolsItem = menuItem("code-xml", "Developer tools", () => {
     void ctx.invoke("browser_devtools", { paneId }).catch(() => {});
   });
@@ -733,6 +868,10 @@ export function createToolbar(paneId, opts = {}) {
     starItem,
     copyItem,
     newPaneItem,
+    document.createElement("hr"),
+    printItem,
+    saveItem,
+    downloadsItem,
     devtoolsItem,
     document.createElement("hr"),
     blockedRow,
@@ -745,6 +884,7 @@ export function createToolbar(paneId, opts = {}) {
   const closeMenu = () => {
     menu.hidden = true;
     menuBtn.classList.remove("tb-on");
+    overlaysChanged();
   };
   const onDocClick = (e) => {
     if (menu.hidden) return;
@@ -760,7 +900,16 @@ export function createToolbar(paneId, opts = {}) {
     if (storeBtn.contains(e.target)) return;
     closeExtensions();
   };
+  const onDocClickDownloads = (e) => {
+    if (downloadPanel.hidden || downloadPanel.contains(e.target) || downloadBtn.contains(e.target)) return;
+    closeDownloads();
+  };
   const onDocKey = (e) => {
+    if (e.key === "Escape" && !downloadPanel.hidden) {
+      e.stopPropagation();
+      closeDownloads();
+      return;
+    }
     if (e.key === "Escape" && !extPanel.hidden) {
       e.stopPropagation();
       closeExtensions();
@@ -780,13 +929,16 @@ export function createToolbar(paneId, opts = {}) {
     }
     copyItem.disabled = !current;
     closeExtensions();
+    closeDownloads();
     void paintBookmarks();
     void paintBlocker();
     menu.hidden = false;
     menuBtn.classList.add("tb-on");
+    overlaysChanged();
   }
   document.addEventListener("click", onDocClick, true);
   document.addEventListener("click", onDocClickExt, true);
+  document.addEventListener("click", onDocClickDownloads, true);
   document.addEventListener("keydown", onDocKey, true);
 
   // --- the find bar ------------------------------------------------------
@@ -879,6 +1031,7 @@ export function createToolbar(paneId, opts = {}) {
     const show = next === undefined ? findRow.hidden : next;
     findRow.hidden = !show;
     findBtn.classList.toggle("tb-on", show);
+    overlaysChanged();
     if (show) {
       findInput.focus();
       findInput.select();
@@ -896,10 +1049,12 @@ export function createToolbar(paneId, opts = {}) {
 
   return {
     el: root,
+    goTo,
     /** Offer Stop instead of Reload while the page is loading. */
     setLoading(next) {
       if (next === loading) return;
       loading = next;
+      if (!next) extensions.readBadgesSoon();
       // THE GLYPH IS THE INDICATOR, not a spinner on it: while a page loads the
       // useful action is Stop, and an X rotating at 1Hz reads as a spinner
       // someone drew wrong. The progress line under the bar says "still going".
@@ -938,6 +1093,26 @@ export function createToolbar(paneId, opts = {}) {
       hitIndex = active;
       paintFind(matches > 0);
     },
+    /** Show the speaker while the page makes sound, or stays muted. */
+    setAudio(playing, isMuted) {
+      muted = isMuted;
+      audioBtn.hidden = !playing && !isMuted;
+      setGlyph(audioBtn, isMuted ? "volume-x" : "volume-2", isMuted ? "Unmute this page" : "Mute this page");
+    },
+    /** The webview exists. The extension list is read through one, so the first pane
+     *  of a run had nothing to draw its pins from until now. */
+    webviewReady() {
+      void extensions.paintPins();
+    },
+    /** A download has just started in this pane: show it, as a browser does. */
+    showDownloads() {
+      toggleDownloads(true);
+    },
+    /** Light the button for as long as the page is waiting to be pointed at. */
+    setMentioning(on) {
+      mentionBtn.classList.toggle("tb-on", on);
+      setGlyph(mentionBtn, "at-sign", on ? "Cancel (Esc in the page)" : "Show part of this page to the AI");
+    },
     /** A chord pressed while the page had focus; see the top of this file. */
     runKey(action) {
       if (action === "address") url.focus();
@@ -957,9 +1132,12 @@ export function createToolbar(paneId, opts = {}) {
       if (findTimer) clearTimeout(findTimer);
       document.removeEventListener("click", onDocClick, true);
       document.removeEventListener("click", onDocClickExt, true);
-      extensions.closePopup();
+      document.removeEventListener("click", onDocClickDownloads, true);
+      downloadsUi.dispose();
+      extensions.dispose();
       document.removeEventListener("keydown", onDocKey, true);
       for (const off of offSettings) off?.();
+      disposeTooltips();
       root.remove();
     },
   };

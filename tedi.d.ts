@@ -86,6 +86,24 @@ export type InvokeResults = {
   };
   /** Spawn a background process without a shell. Resolves to its handle. */
   shell_bg_spawn_direct: number;
+  /**
+   * The OS process table, read by the host itself - no shell, no spawn.
+   * Memory is the private working set on Windows (what Task Manager shows)
+   * and RSS elsewhere; CPU time is cumulative microseconds.
+   */
+  process_sample: {
+    /** Physical RAM in bytes, 0 when unknown. */
+    totalMem: number;
+    procs: {
+      pid: number;
+      ppid: number;
+      name: string;
+      cmd: string;
+      rss: number;
+      cpuUs: number;
+      startMs: number;
+    }[];
+  };
   /** Read a background process's output from `sinceOffset`. */
   shell_bg_logs: {
     bytes: string;
@@ -253,6 +271,19 @@ export type OpenExtensionTabOptions = {
   /** Stable key for dedup - re-opening with the same key focuses the
    *  existing tab instead of pushing a new one. */
   reuseKey?: string;
+  /**
+   * Whose panel to open. Defaults to your own.
+   *
+   * Naming ANOTHER extension opens that one's panel, which is how you hand the
+   * user off to a tool that does the next step better than you could. It moves
+   * no data and reads nothing: the panel is rendered by the extension that owns
+   * it, exactly as if the user had opened it themselves.
+   *
+   * Returns `null` when that extension is not installed, not enabled, or has no
+   * renderer for `panelId` - so check the result before telling the user
+   * anything happened.
+   */
+  extensionId?: string;
 };
 
 // ---------------------------------------------------------------------------
@@ -288,12 +319,36 @@ export type SafeSshConnection = {
  * whether your axis starts at zero, auto-fits a window, or tracks a budget.
  *
  * At most the newest 48 columns are drawn: that is the widest grid the
- * tooltip's popover holds without wrapping.
+ * tooltip's popover holds without wrapping. A `cells` grid gets 53, a full year
+ * of weeks, which the wider popover affords.
  */
 export type StatusItemDetailChart = {
   /** Oldest first, newest last. Each 0..1; 0 draws an empty column, so a gap in
    *  the data and a value at the floor stay distinguishable. */
   values: number[];
+  /** How `values` are laid out.
+   *
+   *  `"columns"` (the default) is a trend: one column per value, filled from
+   *  the bottom, so the shape reads as a line.
+   *
+   *  `"cells"` is a calendar: one CELL per value, filling each column top to
+   *  bottom before moving right, its shade set by the value. That is the GitHub
+   *  contribution grid - `rows: 7` and a value per day draws a year of
+   *  activity. Send values oldest cell first, every column full except the
+   *  LAST, which may be short (the week in progress, so days that have not
+   *  happened get no cell). A short column anywhere else misaligns the grid. */
+  mode?: "columns" | "cells";
+  /** Cells mode: one label per COLUMN, in a caption row above the grid. Null
+   *  or empty leaves a column unlabelled, which is how a month name sits over
+   *  the week it starts in instead of repeating 53 times. Labels are placed on
+   *  the column pitch and may overhang to the right, so leave a few columns
+   *  between them. */
+  columnLabels?: (string | null)[];
+  /** Cells mode: one label per VALUE, e.g. `"Mon, 8 Sep - 14 prompts"`. Shown
+   *  in place of `note` while the pointer is over that cell. A grid of 371
+   *  squares has no room for a date axis; this is how it answers "which day is
+   *  that?" anyway. */
+  cellLabels?: (string | null)[];
   /** Fill colour, same palette as `StatusItem.tone`. */
   tone?: "default" | "success" | "warning" | "error";
   /** Grid height in cells. Clamped to 3..16, default 8. */
@@ -314,6 +369,9 @@ export type StatusItemDetailRow = {
   value?: string;
   /** Muted trailing text, e.g. `"resets in 3h 9m"`. */
   note?: string;
+  /** Draw the whole row faded: a reading worth showing that does not limit
+   *  anything (e.g. a window counted but not enforced on this plan). */
+  dim?: boolean;
 };
 
 /**
@@ -327,6 +385,22 @@ export type StatusItemDetailRow = {
 export type StatusItem = {
   id: string;
   icon: string;
+  /**
+   * The icon paints itself: render it as an image, untouched.
+   *
+   * An SVG icon is normally drawn as a CSS MASK, which is the whole reason a
+   * monochrome glyph can follow the theme and take the tone's colour. That is
+   * exactly wrong for an icon whose own fills ARE the state - a chassis with
+   * one indicator per service, some green and some red at the same time -
+   * because a mask is one shape in one `background-color` and everything
+   * inside it collapses to that colour.
+   *
+   * With this set the host stops tinting: no tone colour, no muted dim, no
+   * grayscale. You own every pixel, including how "off" looks, which is the
+   * only way several independent lights can be told apart in a 16 px glyph.
+   * `tone` still drives the tooltip, the pulse and the ordering.
+   */
+  iconColored?: boolean;
   tooltip: string;
   /** Tone for active / warning / error tinting. */
   tone?: "default" | "success" | "warning" | "error";
@@ -485,6 +559,19 @@ export type ShellCommandKind = "bash" | "terminal";
  * the original string to pass through. Non-string returns are dropped and the
  * call is wrapped in try/catch.
  */
+/** One row of Settings → Terminal → Additional PATH. */
+export type TerminalPathEntry = {
+  /** Absolute directory. */
+  path: string;
+  /** Off entries stay in the list and are skipped when a terminal spawns. */
+  enabled: boolean;
+  /** Extension that added this entry, when one did. */
+  managedBy?: string;
+  /** Extension that switched this entry off to avoid a conflict. Only that
+   *  extension turns it back on. */
+  disabledBy?: string;
+};
+
 export type ShellCommandTransformer = (command: string, kind: ShellCommandKind) => string;
 
 // ---------------------------------------------------------------------------
@@ -537,7 +624,17 @@ export type MountedFolderTree = {
 // ---------------------------------------------------------------------------
 
 export type CodeEditorLanguage =
-  "sql" | "sql:mysql" | "sql:postgres" | "sql:sqlite" | "json" | "javascript" | "http" | "plain";
+  | "sql"
+  | "sql:mysql"
+  | "sql:postgres"
+  | "sql:sqlite"
+  | "json"
+  | "javascript"
+  | "http"
+  /** `key = value` with `;`/`#` comments and `[section]` headers: php.ini,
+   *  .env, .properties, .conf. */
+  | "ini"
+  | "plain";
 
 /**
  * One autocomplete suggestion. `type` selects the leading icon CodeMirror
@@ -632,9 +729,8 @@ export type ContributedPanel = {
   title: string;
   /** `"right"` is the slide-out slot next to the workspace (mutually
    *  exclusive with the AI sidebar). `"tab"` mounts the renderer as a full
-   *  workspace tab, opened via `ctx.tabs.openExtensionTab`. The other
-   *  surfaces are reserved. */
-  surface: "sidebar-bottom" | "statusbar-right" | "right" | "tab";
+   *  workspace tab, opened via `ctx.tabs.openExtensionTab`. */
+  surface: "right" | "tab";
   icon?: string;
   /** Open this panel once per session on launch. The user can override. */
   defaultOpen?: boolean;
@@ -757,10 +853,13 @@ export type KnownPermission =
   | "workspaces:manage"
   /** Rewrite every shell command the AI agent runs. Badged high. */
   | "shell:transform"
+  | "terminal:path"
   /** Retarget the agent's model / provider and toggle sub-agents. */
   | "ai:configure"
   /** Submit a prompt as if the user typed it. */
-  | "ai:prompt";
+  | "ai:prompt"
+  /** Attach context to the composer and add entries to its `@` picker. */
+  | "ai:context";
 
 /**
  * Commands `ctx.invoke` refuses outright, even under `invoke:*`.
@@ -819,6 +918,9 @@ export type ExtensionContext = {
   /** Read-only app state, plus a few chrome toggles. */
   app: {
     getContext(): AppContextSnapshot;
+    /** Hear which files changed under a folder. Shares the host's one watcher per
+     *  folder, which a raw `fs_watch` would replace. Requires `invoke:fs_watch`. */
+    watchFiles(root: string, onChange: (files: string[]) => void): Disposer;
     /** Auto-disposed on deactivate; the returned disposer is for early
      *  unsubscribe. */
     onContextChange(cb: (ctx: AppContextSnapshot) => void): Disposer;
@@ -883,6 +985,22 @@ export type ExtensionContext = {
     /** Stop the active run. Ungated: de-escalating, and the user can always
      *  do it from the UI. */
     stop(): void;
+    /** Put a chip in the composer, with an optional picture. Nothing is sent: the
+     *  user sees it and decides. Requires `ai:context`. */
+    attachContext(item: {
+      name: string;
+      text: string;
+      imageDataUrl?: string;
+      /** Searched for in the open project; the likely files lead the chip's text. */
+      searchTerms?: string[];
+    }): void;
+    /** Add entries to the composer's `@` picker. `items` is read each time the
+     *  picker opens; `pick` usually ends in `attachContext`. Requires
+     *  `ai:context`. */
+    registerMentionSource(source: {
+      items(): { id: string; label: string; detail?: string }[];
+      pick(id: string): void | Promise<void>;
+    }): Disposer;
   };
 
   /**
@@ -951,9 +1069,21 @@ export type ExtensionContext = {
       opts?: { size?: number; strokeWidth?: number; className?: string },
     ): HTMLElement;
     /** Mount a CodeMirror 6 editor that reuses the host's bundle, so line
-     *  numbers, gutter, selection and syntax highlight match the main editor
-     *  pane exactly. Ungated; auto-disposed. */
+     *  numbers, gutter, folding, selection and syntax highlight match the main
+     *  editor pane exactly. Find and replace is included and wears the app's
+     *  chrome: Mod+F opens it, Mod+G / Shift+Mod+G step, Escape closes.
+     *  Ungated; auto-disposed. */
     codeEditor(container: HTMLElement, opts: CodeEditorOptions): CodeEditorHandle;
+    /**
+     * Native folder picker. Resolves to the absolute path the user chose, or
+     * null when they cancelled.
+     *
+     * Ungated: it shows an OS dialog the user has to confirm and returns only
+     * what they picked. Use it anywhere you would otherwise ask someone to type
+     * an absolute path - a typed path is how a stray character ends up in a
+     * Windows root and every later write fails.
+     */
+    pickFolder(opts?: { title?: string; defaultPath?: string }): Promise<string | null>;
   };
 
   /** Bottom-right status-bar icons, keyed by `id`. Removed on deactivate. */
@@ -989,7 +1119,8 @@ export type ExtensionContext = {
     setActiveContent(content: string): boolean;
   };
 
-  /** Extension-owned tabs and split-pane leaves. All three need `tabs:open`. */
+  /** Extension-owned tabs and split-pane leaves, plus the app's own terminal.
+   *  All of them need `tabs:open`. */
   tabs: {
     /** Open or focus a standalone workspace tab that mounts the renderer
      *  registered for `panelId`. Returns the tab id, or `null`. */
@@ -997,6 +1128,28 @@ export type ExtensionContext = {
     /** Same, but as a native split-pane leaf - the same frame as a terminal
      *  or editor, splittable and joinable. */
     openExtensionPane(opts: OpenExtensionTabOptions): number | null;
+    /** Close your own pane leaf, matched on `(panelId, reuseKey)`. False when there
+     *  is no such pane, or it is the last tab left. */
+    closeExtensionPane(opts: { panelId: string; reuseKey?: string }): boolean;
+    /**
+     * Open a REAL terminal tab, working directory `cwd`.
+     *
+     * The app's own terminal, not a surface of your own: the same shell, the
+     * same PATH (including anything an extension registered on it), the same
+     * AI-CLI detection and the same tab controls. If you know where something
+     * lives - a project folder, a checkout, a mount - put the user in it
+     * instead of printing the path and hoping.
+     *
+     * `command` is typed at the shell's first prompt (a task runner's script,
+     * a container's `logs -f`), and `title` names the tab instead of the
+     * folder. Check `ctx.has?.("openTerminal.command")` first: an older host
+     * ignores both and opens a bare shell.
+     *
+     * Returns the new tab's id, or `null` if the app has not wired the bridge
+     * yet (very early activation). Feature-detect with
+     * `typeof ctx.tabs.openTerminal === "function"` on older hosts.
+     */
+    openTerminal(opts?: { cwd?: string; command?: string; title?: string }): number | null;
     /** Tint the title to reflect a lifecycle state and/or relabel it.
      *  Matches on `(extensionId, panelId, reuseKey)` and patches BOTH a
      *  standalone tab and a live pane leaf. Pass `state: null` to clear. */
@@ -1035,6 +1188,42 @@ export type ExtensionContext = {
     ): Promise<{ localPort: number }>;
     /** Release a forward. The session closes once its last forward is gone. */
     closeForward(connectionId: string, remoteHost: string, remotePort: number): Promise<void>;
+  };
+
+  /**
+   * The terminal's own "Additional PATH" list - the folders Settings prepends
+   * to every terminal's PATH. Every method requires `terminal:path`.
+   *
+   * For an extension that MANAGES runtimes: registering a folder is how `php`
+   * in a TEDI terminal becomes the php you installed rather than whatever was
+   * on the system PATH first. The alternative is asking the user to paste a
+   * path into Settings, which they have to be told about and can get wrong.
+   */
+  terminal: {
+    /** The list as Settings shows it, in PATH order (first wins). */
+    listPaths(): TerminalPathEntry[];
+    /**
+     * Put `dir` FIRST on the terminal PATH, and switch off any other entry that
+     * provides one of `provides` (`["php", "node", "composer"]`, say).
+     *
+     * Conflicts are PROBED, not guessed: an entry is only disabled when the
+     * same check Settings runs actually finds one of those tools in it, and a
+     * folder that cannot be probed is left alone. Disabled, never deleted - the
+     * user's own entries stay in the list, switched off, and
+     * `unregisterPath` puts back exactly the ones this call changed.
+     *
+     * Idempotent: calling it again re-asserts the position and returns.
+     */
+    registerPath(
+      dir: string,
+      opts?: { provides?: string[] },
+    ): Promise<{ added: boolean; disabled: string[] }>;
+    /**
+     * Remove this extension's entry and re-enable only what registering it
+     * switched off. An entry the USER disabled stays disabled. Omit `dir` to
+     * drop every entry this extension owns.
+     */
+    unregisterPath(dir?: string): Promise<{ removed: boolean; restored: string[] }>;
   };
 
   shell: {
@@ -1158,4 +1347,11 @@ export type HostFeature =
    *  that displays data rather than just an icon. */
   | "statusItem.progress"
   /** `SidebarSection.onItemContextMenu` - right-click a row. */
-  | "sidebarSection.contextMenu";
+  | "sidebarSection.contextMenu"
+  /** {@link OpenExtensionTabOptions.extensionId} - open ANOTHER extension's
+   *  panel. An older host ignores the field and opens your own, which is the
+   *  exact silent-wrong-answer this list exists for. */
+  | "openExtensionTab.extensionId"
+  /** `tabs.openTerminal({ command, title })` - run a command at the new
+   *  shell's first prompt and name the tab. An older host opens a bare shell. */
+  | "openTerminal.command";
