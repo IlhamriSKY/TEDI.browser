@@ -163,18 +163,11 @@ const css = String.raw`
 .tb-zoom-value:hover { background:var(--muted); }
 .tb-zoom-value.tb-zoom-off { color:var(--muted-foreground); }
 
-/* The starred list. :not(:empty) carries its own separator so an empty list
-   leaves no stray rule behind and the rows above it never shift. */
-.tb-marks { max-height:180px; overflow-y:auto; }
-.tb-marks:not(:empty) { margin-top:4px; padding-top:4px; border-top:1px solid var(--border); }
-.tb-mark { display:flex; align-items:center; }
-.tb-mark:hover { background:var(--muted); }
-/* 29px of left padding is not a guess: the rows above are 8px of padding, a
-   13px glyph and an 8px gap, so their labels start there. A starred row has no
-   glyph and would otherwise hang left of every label beside it. */
-.tb-mark-go { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:5px 4px 5px 29px; border:0; background:transparent; color:inherit; font:inherit; font-size:11px; text-align:left; cursor:pointer; }
-.tb-mark-drop { width:20px; height:20px; margin-right:4px; opacity:0; }
-.tb-mark:hover .tb-mark-drop { opacity:1; }
+/* The star lives inside the address field, at its right edge. */
+.tb-btn.tb-star { width:20px; height:20px; margin-right:-7px; }
+.tb-btn.tb-star.tb-on { background:transparent; }
+.tb-btn.tb-star.tb-on svg { fill:currentColor; }
+.tb-mark-letter { flex:none; width:16px; height:16px; display:flex; align-items:center; justify-content:center; background:color-mix(in srgb, var(--primary) 16%, transparent); color:var(--primary); font-size:10px; font-weight:600; }
 
 .tb-stage { position:relative; flex:1; min-height:0; background:var(--background); }
 /* What a pane shows with no page in it: somewhere to go, and where you have been. */
@@ -189,6 +182,7 @@ const css = String.raw`
 .tb-start-mark { min-width:0; display:flex; flex-direction:column; align-items:center; gap:6px; padding:10px 6px; border:0; background:transparent; color:var(--muted-foreground); font:inherit; font-size:11px; cursor:pointer; transition:background-color 0.12s ease, color 0.12s ease; }
 .tb-start-mark:hover, .tb-start-mark:focus-visible { background:var(--muted); color:var(--foreground); outline:none; }
 .tb-start-mark b { width:30px; height:30px; display:flex; align-items:center; justify-content:center; background:color-mix(in srgb, var(--primary) 16%, transparent); color:var(--primary); font-size:13px; font-weight:600; }
+.tb-start-mark b img { display:block; }
 .tb-start-mark span { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 /* The note sits over the stage, and the stage is where a native webview lands -
    so a note is only ever visible because the placement loop hides the webview
@@ -304,7 +298,16 @@ function createStartView(onGo) {
           tile.className = "tb-start-mark";
           tile.dataset.tooltip = mark.url;
           const letter = document.createElement("b");
-          letter.textContent = (mark.title || mark.url).trim().charAt(0).toUpperCase();
+          if (mark.icon) {
+            const favicon = document.createElement("img");
+            favicon.src = mark.icon;
+            favicon.alt = "";
+            favicon.width = 18;
+            favicon.height = 18;
+            letter.append(favicon);
+          } else {
+            letter.textContent = (mark.title || mark.url).trim().charAt(0).toUpperCase();
+          }
           const name = document.createElement("span");
           name.textContent = mark.title || mark.url;
           tile.append(letter, name);
@@ -387,6 +390,9 @@ export function renderPane(container, paneCtx) {
       ? syncMetrics(paneId, document.documentElement, metricsKey, 1)
       : syncMetrics(paneId, stage, metricsKey, userZoom);
   const toolbar = createToolbar(paneId, {
+    onBookmarks: () => {
+      if (!startView.el.hidden) void startView.show();
+    },
     onZoom: (factor) => {
       userZoom = factor;
       // Clear the key so the next call re-sends: the pane's LAYOUT did not
@@ -518,6 +524,7 @@ export function renderPane(container, paneCtx) {
         return void refreshHistory();
       case "icon":
         icon = ev.data;
+        toolbar.setIcon(icon);
         return publish(name || "Browser", icon);
       case "newWindow":
         // The new pane becomes the window the page opened. An extension's own page

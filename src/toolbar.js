@@ -110,6 +110,12 @@ const ICONS = {
     ["path", "M12 9v4"],
     ["path", "M12 17h.01"],
   ],
+  bookmark: [
+    [
+      "path",
+      "M17 3a2 2 0 0 1 2 2v15a1 1 0 0 1-1.496.868l-4.512-2.578a2 2 0 0 0-1.984 0l-4.512 2.578A1 1 0 0 1 5 20V5a2 2 0 0 1 2-2z",
+    ],
+  ],
   "chevron-up": [["path", "m18 15-6-6-6 6"]],
   "chevron-down": [["path", "m6 9 6 6 6-6"]],
   plus: [
@@ -291,24 +297,18 @@ const ZOOM_STEPS = [0.5, 0.67, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3];
 const ZOOM_DEFAULT = ZOOM_STEPS.indexOf(1);
 
 /**
- * Bookmarks, and deliberately the small version of them.
- *
- * A LIST IN THE MENU, not a bar, not folders, not sync. A browser pane is
- * opened at a dev server, a docs page or a dashboard and closed again; what is
- * missing without this is somewhere to keep those three, not a bookmark
- * manager. They live in `ctx.storage`, which is per EXTENSION rather than per
- * pane, so a page starred in one pane is there in the next one and survives a
- * restart with the workspace.
- *
- * Capped, because this renders into a menu: past a screenful the list stops
- * being faster than typing the address, and an unbounded one read on every menu
- * open is an unbounded read.
+ * Bookmarks: a star in the address field and a list on the toolbar, no folders, no sync.
+ * They live in `ctx.storage`, which is per EXTENSION rather than per pane, so a page
+ * starred in one pane is there in the next one and survives a restart.
  */
 const BOOKMARKS_KEY = "bookmarks";
-const BOOKMARK_CAP = 30;
+/** A favicon comes with its bookmark only if it is small: the whole list is read at once. */
+const MARK_ICON_MAX = 8192;
+/** One redraw per open pane. */
+const markListeners = new Set();
 
-/** Everything starred, oldest first, and never a throw: a menu that will not
- *  open because storage hiccuped is worse than a menu with no bookmarks. */
+/** Everything starred, oldest first, and never a throw: a list that will not open
+ *  because storage hiccuped is worse than an empty one. */
 export async function readBookmarks() {
   try {
     const all = await ctx.storage.get(BOOKMARKS_KEY);
@@ -316,6 +316,12 @@ export async function readBookmarks() {
   } catch {
     return [];
   }
+}
+
+/** A failed write says nothing: a toast for it would be louder than the feature. */
+async function saveBookmarks(next) {
+  await ctx.storage.set(BOOKMARKS_KEY, next).catch(() => {});
+  for (const repaint of markListeners) repaint();
 }
 
 /** Make a toolbar button. Out of the tab order on purpose: the page is what a
@@ -387,7 +393,7 @@ async function findOnPage(paneId, query, backwards) {
  * life.
  *
  * @param {string} paneId
- * @param {{ onZoom?: (factor: number) => void }} [opts]
+ * @param {{ onZoom?: (factor: number) => void, onBookmarks?: () => void }} [opts]
  */
 export function createToolbar(paneId, opts = {}) {
   const root = document.createElement("div");
@@ -479,6 +485,10 @@ export function createToolbar(paneId, opts = {}) {
   url.placeholder = "Search or enter address";
   url.setAttribute("aria-label", "Address");
   field.appendChild(url);
+  const starBtn = button("star", "Bookmark this page", () => void toggleBookmark(), { size: 13 });
+  starBtn.classList.add("tb-star");
+  starBtn.hidden = true;
+  field.appendChild(starBtn);
   el.appendChild(field);
 
   /**
@@ -516,6 +526,7 @@ export function createToolbar(paneId, opts = {}) {
 
   let current = "";
   let currentTitle = "";
+  let currentIcon = "";
   /** Give the page the keyboard back, which is where it was before the bar. */
   const focusPage = () => void ctx.invoke("browser_focus", { paneId }).catch(() => {});
   url.onkeydown = (e) => {
@@ -583,7 +594,12 @@ export function createToolbar(paneId, opts = {}) {
     toggleDownloads();
   });
   downloadBtn.hidden = true;
-  /** Pinned extensions, filled by the extensions panel. */
+  const bookmarksBtn = button("bookmark", "Bookmarks", (e) => {
+    e.stopPropagation();
+    toggleBookmarks();
+  });
+  /** Pinned extensions, filled by the extensions panel: left of the divider, with
+   *  everything else on the right. */
   const pins = document.createElement("div");
   pins.className = "tb-pins";
   const menuBtn = button("ellipsis-vertical", "More", (e) => {
@@ -594,9 +610,9 @@ export function createToolbar(paneId, opts = {}) {
   // Hidden rather than disabled: a control that can never work on this machine
   // is not a state of the control, it is not part of this build.
   if (driveable) {
-    el.append(audioBtn, downloadBtn, pins, extBtn);
+    el.append(pins, extBtn, audioBtn);
     if (canMention()) el.append(mentionBtn);
-    el.append(findBtn);
+    el.append(findBtn, bookmarksBtn, downloadBtn);
   }
   el.appendChild(menuBtn);
 
@@ -635,6 +651,28 @@ export function createToolbar(paneId, opts = {}) {
       downloadBtn.classList.toggle("tb-active", running);
     },
   });
+  const bookmarkPanel = document.createElement("div");
+  bookmarkPanel.className = "tb-menu tb-ext";
+  bookmarkPanel.setAttribute("role", "menu");
+  bookmarkPanel.hidden = true;
+  root.appendChild(bookmarkPanel);
+  const closeBookmarks = () => {
+    bookmarkPanel.hidden = true;
+    bookmarksBtn.classList.remove("tb-on");
+    overlaysChanged();
+  };
+  /** @param {boolean} [next] */
+  function toggleBookmarks(next) {
+    const show = next ?? bookmarkPanel.hidden;
+    if (!show) return closeBookmarks();
+    closeMenu();
+    closeExtensions();
+    closeDownloads();
+    bookmarkPanel.hidden = false;
+    void paintBookmarks();
+    bookmarksBtn.classList.add("tb-on");
+    overlaysChanged();
+  }
   const closeDownloads = () => {
     downloadPanel.hidden = true;
     downloadBtn.classList.remove("tb-on");
@@ -646,6 +684,7 @@ export function createToolbar(paneId, opts = {}) {
     if (!show) return closeDownloads();
     closeMenu();
     closeExtensions();
+    closeBookmarks();
     downloadPanel.hidden = false;
     downloadsUi.paint();
     downloadBtn.classList.add("tb-on");
@@ -670,6 +709,7 @@ export function createToolbar(paneId, opts = {}) {
     if (!show) return closeExtensions();
     closeMenu();
     closeDownloads();
+    closeBookmarks();
     extensions.reset();
     void extensions.paint();
     extPanel.hidden = false;
@@ -728,74 +768,86 @@ export function createToolbar(paneId, opts = {}) {
     return item;
   };
 
-  /** The star toggle. Its LABEL is the state: a menu row has no room for a
-   *  filled-versus-outline star and no reason to make one carry the meaning. */
-  const starItem = menuItem("star", "Bookmark this page", () => void toggleBookmark());
-  /** Where the starred pages are drawn, rebuilt each time the menu opens. Kept
-   *  as its own node so the rows above it never move. */
-  const bookmarkList = document.createElement("div");
-  bookmarkList.className = "tb-marks";
-
   async function toggleBookmark() {
     if (!current) return;
     const all = await readBookmarks();
-    const next = all.some((b) => b.url === current)
-      ? all.filter((b) => b.url !== current)
-      : [...all, { url: current, title: currentTitle || current }].slice(-BOOKMARK_CAP);
-    try {
-      await ctx.storage.set(BOOKMARKS_KEY, next);
-    } catch {
-      // Nothing to say: the star simply does not take. A toast for a failed
-      // bookmark would be louder than the feature.
-    }
+    await saveBookmarks(
+      all.some((b) => b.url === current)
+        ? all.filter((b) => b.url !== current)
+        : [
+            ...all,
+            {
+              url: current,
+              title: currentTitle || current,
+              ...(currentIcon && currentIcon.length <= MARK_ICON_MAX ? { icon: currentIcon } : {}),
+            },
+          ],
+    );
   }
 
-  /** Redraw the starred list. Read on OPEN rather than kept in memory, because
-   *  every pane shares one list and a stale copy would let two panes disagree
-   *  about what is starred. */
+  /** @param {{ url: string, title?: string, icon?: string }} mark */
+  function bookmarkRow(mark) {
+    const label = mark.title || mark.url;
+    const row = document.createElement("div");
+    row.className = "tb-ext-row";
+    const go = document.createElement("button");
+    go.type = "button";
+    go.className = "tb-ext-open";
+    go.setAttribute("role", "menuitem");
+    go.dataset.tooltip = mark.url;
+    go.setAttribute("aria-description", mark.url);
+    let glyph;
+    if (mark.icon) {
+      glyph = document.createElement("img");
+      glyph.src = mark.icon;
+      glyph.alt = "";
+      glyph.width = 16;
+      glyph.height = 16;
+    } else {
+      glyph = document.createElement("b");
+      glyph.className = "tb-mark-letter";
+      glyph.textContent = label.trim().charAt(0).toUpperCase();
+    }
+    const name = document.createElement("span");
+    name.textContent = label;
+    go.append(glyph, name);
+    go.onclick = () => {
+      closeBookmarks();
+      // Through the host, so a starred url meets the same refusals a typed one does.
+      void ctx.invoke("browser_navigate", { paneId, url: mark.url }).catch(() => {});
+    };
+    const drop = button(
+      "x",
+      `Remove ${label}`,
+      async () => saveBookmarks((await readBookmarks()).filter((b) => b.url !== mark.url)),
+      { size: 12 },
+    );
+    row.append(go, drop);
+    return row;
+  }
+
+  /** Read each time rather than kept: every pane shares one list. */
   async function paintBookmarks() {
     const all = await readBookmarks();
-    starItem.replaceChildren(
-      icon("star", 13),
-      document.createTextNode(
-        all.some((b) => b.url === current) ? "Remove bookmark" : "Bookmark this page",
-      ),
-    );
-    starItem.disabled = !current;
-    bookmarkList.replaceChildren();
-    for (const mark of [...all].reverse()) {
-      const row = document.createElement("div");
-      row.className = "tb-mark";
-      const go = document.createElement("button");
-      go.type = "button";
-      go.className = "tb-mark-go";
-      go.tabIndex = -1;
-      go.textContent = mark.title || mark.url;
-      go.dataset.tooltip = mark.url;
-      go.setAttribute("aria-description", mark.url);
-      go.setAttribute("role", "menuitem");
-      go.onclick = () => {
-        closeMenu();
-        // Through the host, so a starred url meets the same refusals a typed
-        // one does. A bookmark saved before a guard existed is still just a
-        // string somebody stored.
-        void ctx.invoke("browser_navigate", { paneId, url: mark.url }).catch(() => {});
-      };
-      const drop = button(
-        "x",
-        `Remove ${mark.title || mark.url}`,
-        async () => {
-          const rest = (await readBookmarks()).filter((b) => b.url !== mark.url);
-          await ctx.storage.set(BOOKMARKS_KEY, rest).catch(() => {});
-          void paintBookmarks();
-        },
-        { size: 11 },
-      );
-      drop.classList.add("tb-mark-drop");
-      row.append(go, drop);
-      bookmarkList.appendChild(row);
+    const starred = all.some((b) => b.url === current);
+    starBtn.classList.toggle("tb-on", starred);
+    starBtn.dataset.tooltip = starred ? "Remove bookmark" : "Bookmark this page";
+    starBtn.setAttribute("aria-label", starBtn.dataset.tooltip);
+    if (bookmarkPanel.hidden) return;
+    if (all.length) {
+      bookmarkPanel.replaceChildren(...[...all].reverse().map(bookmarkRow));
+    } else {
+      const empty = document.createElement("div");
+      empty.className = "tb-ext-empty";
+      empty.textContent = "No bookmarks yet. Star a page to keep it here.";
+      bookmarkPanel.replaceChildren(empty);
     }
   }
+  const onBookmarks = () => {
+    void paintBookmarks();
+    opts.onBookmarks?.();
+  };
+  markListeners.add(onBookmarks);
 
   const copyItem = menuItem("copy", "Copy address", () => {
     // The host webview's own clipboard, which is a WRITE and needs no bridge:
@@ -865,7 +917,6 @@ export function createToolbar(paneId, opts = {}) {
   menu.append(
     zoomRow,
     document.createElement("hr"),
-    starItem,
     copyItem,
     newPaneItem,
     document.createElement("hr"),
@@ -878,7 +929,6 @@ export function createToolbar(paneId, opts = {}) {
     pauseItem,
     pickItem,
     clearItem,
-    bookmarkList,
   );
 
   const closeMenu = () => {
@@ -904,7 +954,16 @@ export function createToolbar(paneId, opts = {}) {
     if (downloadPanel.hidden || downloadPanel.contains(e.target) || downloadBtn.contains(e.target)) return;
     closeDownloads();
   };
+  const onDocClickBookmarks = (e) => {
+    if (bookmarkPanel.hidden || bookmarkPanel.contains(e.target) || bookmarksBtn.contains(e.target)) return;
+    closeBookmarks();
+  };
   const onDocKey = (e) => {
+    if (e.key === "Escape" && !bookmarkPanel.hidden) {
+      e.stopPropagation();
+      closeBookmarks();
+      return;
+    }
     if (e.key === "Escape" && !downloadPanel.hidden) {
       e.stopPropagation();
       closeDownloads();
@@ -930,7 +989,7 @@ export function createToolbar(paneId, opts = {}) {
     copyItem.disabled = !current;
     closeExtensions();
     closeDownloads();
-    void paintBookmarks();
+    closeBookmarks();
     void paintBlocker();
     menu.hidden = false;
     menuBtn.classList.add("tb-on");
@@ -939,6 +998,7 @@ export function createToolbar(paneId, opts = {}) {
   document.addEventListener("click", onDocClick, true);
   document.addEventListener("click", onDocClickExt, true);
   document.addEventListener("click", onDocClickDownloads, true);
+  document.addEventListener("click", onDocClickBookmarks, true);
   document.addEventListener("keydown", onDocKey, true);
 
   // --- the find bar ------------------------------------------------------
@@ -1066,12 +1126,23 @@ export function createToolbar(paneId, opts = {}) {
      *  would overwrite an address the user is halfway through typing. */
     setUrl(next, title) {
       const v = next ?? "";
+      const host = hostOf();
+      const moved = v !== current;
       current = v;
       if (title !== undefined) currentTitle = title;
+      // Another site's favicon must not be saved with this page. Same site keeps it:
+      // the engine only reports a favicon that changed.
+      if (hostOf() !== host) currentIcon = "";
+      starBtn.hidden = !v;
+      if (moved) void paintBookmarks();
       setSecurity(v);
       storeBtn.hidden = !storeIdOf(v);
       if (document.activeElement === url) return;
       if (url.value !== v) url.value = v;
+    },
+    /** The page's favicon, kept for the moment it is starred. */
+    setIcon(data) {
+      currentIcon = data || "";
     },
     /** Grey out a direction there is no history in, which is the only way to
      *  tell a dead button from one that did nothing. */
@@ -1133,6 +1204,8 @@ export function createToolbar(paneId, opts = {}) {
       document.removeEventListener("click", onDocClick, true);
       document.removeEventListener("click", onDocClickExt, true);
       document.removeEventListener("click", onDocClickDownloads, true);
+      document.removeEventListener("click", onDocClickBookmarks, true);
+      markListeners.delete(onBookmarks);
       downloadsUi.dispose();
       extensions.dispose();
       document.removeEventListener("keydown", onDocKey, true);

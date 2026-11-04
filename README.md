@@ -82,7 +82,7 @@ command palette. Requires the TEDI release this version ships with, on Windows.
 | Find on page     | The engine's own find: it counts and highlights every match, across frames. Enter for the next hit, Shift+Enter for the previous, Escape to close.                       |
 | Zoom             | In the overflow menu, 50% to 300%. On Windows the page is re-laid-out at the new size rather than scaled, so text stays sharp.                                           |
 | Copy address     | In the overflow menu.                                                                                                                                                    |
-| Bookmarks        | Star the page from the overflow menu; the starred list is right below it, shared by every browser pane and kept across restarts. A list, not a bar: no folders, no sync. |
+| Bookmarks        | Star the page in the address field; the Bookmarks button lists them, shared by every browser pane and kept across restarts. No folders, no sync. |
 | New browser pane | In the overflow menu, or `Mod+Alt+P`, or the `+` menu. A `target="_blank"` link you click also opens in a new pane.                                                       |
 | Developer tools  | In the overflow menu, or `F12`.                                                                                                                                          |
 
