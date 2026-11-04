@@ -6,6 +6,7 @@
 // that matters most to the people using this.
 import assert from "node:assert/strict";
 import { looksLikeUrl, resolveAddress, ENGINES } from "./search.js";
+import { ENGINE_LOGOS } from "./engineLogos.js";
 
 const URLS = [
   "example.com",
@@ -66,6 +67,16 @@ assert.equal(resolveAddress("q", "custom", "https://s.example/?k=%s"), "https://
 assert.equal(resolveAddress("q", "custom", "https://s.example/?k="), "https://s.example/?k=q");
 // An empty custom template must not produce a broken url.
 assert.equal(resolveAddress("q", "custom", ""), "https://www.google.com/search?q=q");
+
+assert.equal(resolveAddress("a b", "yahoo"), "https://search.yahoo.com/search?p=a%20b");
+
+// Every engine but `custom` has a mark for the start view, and none is left over.
+assert.deepEqual(
+  Object.keys(ENGINE_LOGOS).sort(),
+  Object.keys(ENGINES)
+    .filter((k) => k !== "custom")
+    .sort(),
+);
 
 // Every engine but `custom` ships a usable template.
 for (const [key, e] of Object.entries(ENGINES)) {

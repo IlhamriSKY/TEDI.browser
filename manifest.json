@@ -2,7 +2,7 @@
   "$schema": "./manifest.schema.json",
   "id": "tedi.browser",
   "name": "Browser",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "A real browser pane inside TEDI, on the engine TEDI itself runs on; Windows only in this version. The page is a child webview with no bridge into TEDI, placed on the pane that owns it, so there is no second browser to find or download, no foreign window to adopt, and nothing to keep alive: a pane's page lives exactly as long as the pane. It works the same in a split and on the canvas, where the canvas scales the page itself rather than reflowing it; a float window is the one place it cannot go, and says so, because one webview cannot be owned by two windows. Menus and dialogs opened over it are cut out of the webview so they stay visible and clickable. The pane draws the browser chrome itself: back, forward, reload and stop, an address bar that searches and shows whether the connection is encrypted, find-on-page, and zoom; the page keeps its own right-click menu, which is where Save, Print and Inspect live. The AI agent drives it over the DevTools Protocol reached in-process, with the page's own accessibility tree instead of a scraped DOM, ads and trackers are blocked natively, and Chrome extensions install from the Chrome Web Store.",
   "author": "IlhamRiski - ilhamriski.com",
   "homepage": "https://tedi.ilhamriski.com/",
@@ -42,7 +42,7 @@
     "invoke:browser_ext_popup_close"
   ],
   "engines": {
-    "tedi": ">=0.4.78"
+    "tedi": ">=0.4.80"
   },
   "contributes": {
     "panels": [
@@ -84,6 +84,10 @@
           {
             "value": "bing",
             "label": "Bing"
+          },
+          {
+            "value": "yahoo",
+            "label": "Yahoo"
           },
           {
             "value": "brave",

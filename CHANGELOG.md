@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.5.0
+
+Requires TEDI 0.4.80, which is where the host side of the page context lives.
+
+- **Point at part of a page and hand it to the AI.** It reaches the composer as a chip with a
+  picture, naming the component, source file and CSS rules a dev build exposes.
+- **A local page reloads when its source is saved**, and the `browser` tool gains `inspect` and
+  `style`.
+- **A download list, pinned extensions with live badges, and a compact find.**
+- **Bookmarks moved**: a star in the address field and a button on the toolbar, and a bookmark keeps
+  its page's favicon when it is small.
+- **A closed pane leaves the screen at once**, and a webview orphaned by an app reload is cleaned up.
+- **The placement loop stops asking for frames when nothing can move**, which was keeping every CSS
+  animation on the main thread.
+- **The start view is a night sky with the search in the middle**, filling the pane at any size. The
+  picture is built in, so it needs no request. The field shows the real logo of the engine chosen in
+  Settings and follows a change at once.
+- **Yahoo is a search engine option.**
+
 ## 0.4.0
 
 Requires TEDI 0.4.78, which is where the host side of all of this lives.

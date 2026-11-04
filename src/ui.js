@@ -41,6 +41,9 @@ import { createToolbar, icon, readBookmarks } from "./toolbar.js";
 import { onDownload } from "./downloads.js";
 import { catchUp, syncLiveReload } from "./live.js";
 import { installTooltips } from "./tooltip.js";
+import { ENGINE_LOGOS } from "./engineLogos.js";
+import { DEFAULT_ENGINE, ENGINES } from "./search.js";
+import { START_IMAGE } from "./startImage.js";
 
 const css = String.raw`
 /* NOTHING HERE IS ROUND, and that is the app rather than an oversight:
@@ -171,18 +174,21 @@ const css = String.raw`
 
 .tb-stage { position:relative; flex:1; min-height:0; background:var(--background); }
 /* What a pane shows with no page in it: somewhere to go, and where you have been. */
-.tb-start { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:16px; padding:24px; overflow:hidden; background:var(--background); }
+/* The picture is always a dark night sky, whatever the theme, so what sits directly on it
+   is light; the field keeps the theme's own colours on its opaque card. */
+.tb-start { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:16px; padding:24px; overflow:hidden; background:#02082a center / cover no-repeat; }
 .tb-start[hidden] { display:none !important; }
-.tb-start-field { flex:none; display:flex; align-items:center; gap:10px; width:min(520px, 100%); height:38px; padding:0 12px; border:1px solid var(--border); background:var(--card); color:var(--muted-foreground); transition:border-color 0.12s ease; }
+.tb-start-field { flex:none; display:flex; align-items:center; gap:10px; width:min(560px, 100%); height:44px; padding:0 14px 0 10px; border:1px solid var(--border); background:var(--card); box-shadow:0 8px 28px rgb(0 0 0 / 0.35); color:var(--muted-foreground); transition:border-color 0.12s ease; }
 .tb-start-field:hover { border-color:color-mix(in srgb, var(--foreground) 24%, var(--border)); }
 .tb-start-field:focus-within { border-color:var(--primary); }
 .tb-start-field svg { flex:none; }
+.tb-start-logo { flex:none; width:26px; height:26px; display:flex; align-items:center; justify-content:center; background:#fff; }
 .tb-start-field .tb-url { font-size:13px; }
 .tb-start-marks { display:grid; grid-template-columns:repeat(auto-fill, minmax(96px, 1fr)); gap:4px; width:min(520px, 100%); max-height:50%; overflow:hidden; }
-.tb-start-mark { min-width:0; display:flex; flex-direction:column; align-items:center; gap:6px; padding:10px 6px; border:0; background:transparent; color:var(--muted-foreground); font:inherit; font-size:11px; cursor:pointer; transition:background-color 0.12s ease, color 0.12s ease; }
-.tb-start-mark:hover, .tb-start-mark:focus-visible { background:var(--muted); color:var(--foreground); outline:none; }
-.tb-start-mark b { width:30px; height:30px; display:flex; align-items:center; justify-content:center; background:color-mix(in srgb, var(--primary) 16%, transparent); color:var(--primary); font-size:13px; font-weight:600; }
-.tb-start-mark b img { display:block; }
+.tb-start-mark { min-width:0; display:flex; flex-direction:column; align-items:center; gap:6px; padding:10px 6px; border:0; background:rgb(2 8 42 / 0.45); color:#d6dcf5; font:inherit; font-size:11px; cursor:pointer; transition:background-color 0.12s ease, color 0.12s ease; }
+.tb-start-mark:hover, .tb-start-mark:focus-visible { background:rgb(2 8 42 / 0.75); color:#fff; outline:none; }
+.tb-start-mark b { width:30px; height:30px; display:flex; align-items:center; justify-content:center; background:rgb(255 255 255 / 0.12); color:#fff; font-size:13px; font-weight:600; }
+.tb-start-logo img, .tb-start-mark b img { display:block; }
 .tb-start-mark span { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 /* The note sits over the stage, and the stage is where a native webview lands -
    so a note is only ever visible because the placement loop hides the webview
@@ -261,6 +267,22 @@ function refuse(container, text) {
   return () => note.remove();
 }
 
+/** The search engine's logo on a white tile, which every logo reads on in either theme. A
+ *  custom engine has none, so it gets the plain search glyph. */
+function engineMark(engine) {
+  const src = ENGINE_LOGOS[engine];
+  if (!src) return icon("search", 15);
+  const img = document.createElement("img");
+  img.src = src;
+  img.alt = "";
+  img.width = 18;
+  img.height = 18;
+  const tile = document.createElement("span");
+  tile.className = "tb-start-logo";
+  tile.append(img);
+  return tile;
+}
+
 /**
  * What a pane with no page in it shows. Laid over the webview's stage, with the blank
  * page hidden under it: the page would be drawn on top otherwise.
@@ -270,18 +292,32 @@ function refuse(container, text) {
 function createStartView(onGo) {
   const el = document.createElement("div");
   el.className = "tb-start";
+  el.style.backgroundImage = `url("${START_IMAGE}")`;
   el.hidden = true;
   const field = document.createElement("label");
   field.className = "tb-start-field";
   const input = document.createElement("input");
   input.className = "tb-url";
   input.spellcheck = false;
-  input.placeholder = "Search or enter address";
-  input.setAttribute("aria-label", "Search or enter address");
   input.onkeydown = (e) => {
     if (e.key === "Enter" && input.value.trim()) onGo(input.value);
   };
-  field.append(icon("search", 15), input);
+  const logo = document.createElement("span");
+  logo.style.display = "contents";
+  // Goes through the same setting the address bar searches with, so the two cannot disagree.
+  const paintEngine = async () => {
+    const stored = await ctx.settings.get("searchEngine").catch(() => null);
+    const engine = typeof stored === "string" && stored ? stored : DEFAULT_ENGINE;
+    const hint = engine === "custom" || !ENGINES[engine]
+      ? "Search or enter address"
+      : `Search ${ENGINES[engine].label} or enter address`;
+    input.placeholder = hint;
+    input.setAttribute("aria-label", hint);
+    logo.replaceChildren(engineMark(engine));
+  };
+  void paintEngine();
+  const offEngine = ctx.settings.onChange("searchEngine", () => void paintEngine());
+  field.append(logo, input);
   const marks = document.createElement("div");
   marks.className = "tb-start-marks";
   el.append(field, marks);
@@ -320,6 +356,7 @@ function createStartView(onGo) {
       el.hidden = true;
       input.value = "";
     },
+    dispose: offEngine,
   };
 }
 
@@ -664,6 +701,7 @@ export function renderPane(container, paneCtx) {
         .catch(() => {});
     }, CLOSE_GRACE_MS);
     disposeStartTips();
+    startView.dispose();
     toolbar.dispose();
     root.remove();
   };

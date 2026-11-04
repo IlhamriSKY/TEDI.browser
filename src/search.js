@@ -21,6 +21,7 @@ export const ENGINES = {
   google: { label: "Google", url: "https://www.google.com/search?q=%s" },
   duckduckgo: { label: "DuckDuckGo", url: "https://duckduckgo.com/?q=%s" },
   bing: { label: "Bing", url: "https://www.bing.com/search?q=%s" },
+  yahoo: { label: "Yahoo", url: "https://search.yahoo.com/search?p=%s" },
   brave: { label: "Brave", url: "https://search.brave.com/search?q=%s" },
   startpage: { label: "Startpage", url: "https://www.startpage.com/sp/search?query=%s" },
   ecosia: { label: "Ecosia", url: "https://www.ecosia.org/search?q=%s" },

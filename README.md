@@ -131,7 +131,7 @@ Origin Lite below covers more of that.
 ## Search engine
 
 Anything you type that is not an address goes to a search engine. Pick it on the
-extension's Settings card: Google (default), DuckDuckGo, Bing, Brave, Startpage,
+extension's Settings card: Google (default), DuckDuckGo, Bing, Yahoo, Brave, Startpage,
 Ecosia, Yandex, or **Custom** with a URL template where `%s` is the query, for
 example `https://searx.example/?q=%s`.
 
