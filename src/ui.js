@@ -553,6 +553,16 @@ export function renderPane(container, paneCtx) {
 
   /** @param {any} ev One `PaneEvent` from the host. */
   function onEvent(ev) {
+    // Before the `disposed` check: a download outlives the pane that started it
+    // (a popup that turns into a file and is closed is the usual case), and its
+    // row would otherwise sit at "running" for the rest of the session.
+    if (ev.kind === "download") {
+      onDownload(ev.download);
+      if (!disposed && ev.started && stage.checkVisibility?.({ visibilityProperty: true })) {
+        toolbar.showDownloads();
+      }
+      return;
+    }
     if (disposed) return;
     switch (ev.kind) {
       case "state":
@@ -577,12 +587,6 @@ export function renderPane(container, paneCtx) {
         glue?.setFullscreen(ev.on);
         metricsKey.value = "";
         return pushMetrics();
-      case "download":
-        onDownload(ev.download);
-        if (ev.started && stage.checkVisibility?.({ visibilityProperty: true })) {
-          toolbar.showDownloads();
-        }
-        return;
       case "closed":
         // Its webview is gone. The placement loop must not build it a new one, and the
         // note covers the last tab, which is the one case closing the pane refuses.
@@ -607,10 +611,6 @@ export function renderPane(container, paneCtx) {
     setNote("Opening...");
     url = await rememberedUrl(paneId);
     if (disposed) return;
-    // When a pane comes up rather than at activation, because turning the blocker on
-    // is what reads or downloads the lists: an installed browser nobody has opened
-    // makes no network call and holds no engine.
-    void sendBlockerRules();
     adopted = adoptions.has(paneId);
     panes.set(paneId, {
       url,
@@ -641,6 +641,10 @@ export function renderPane(container, paneCtx) {
         // First placement landed, so the webview exists. Arm the console buffer
         // and subscribe to what the page does.
         setNote(null);
+        // Here rather than at mount, because turning the blocker on is what reads
+        // or downloads the lists and builds the engine: a restored pane in a tab
+        // nobody has opened has no webview, and must not cost any of that.
+        void sendBlockerRules();
         wokeUp();
         toolbar.webviewReady();
         void installConsole(paneId).catch(() => {

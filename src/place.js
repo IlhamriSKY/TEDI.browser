@@ -253,7 +253,8 @@ export function holdWebviewOn(paneId, el, getUrl, onError, onReady, onBoxChange)
   let covered = false;
 
   const readCovers = () => {
-    if (stopped || !laidOut(el)) return;
+    // Nothing to read for a window nobody is looking at; `wake` reads again.
+    if (stopped || document.visibilityState !== "visible" || !laidOut(el)) return;
     const r = el.getBoundingClientRect();
     const paneEl = el.closest("[data-pane-leaf]") ?? el;
     covers = [...paneRectsOver(paneEl, r), ...overlayRectsOver(r)];
@@ -322,6 +323,11 @@ export function holdWebviewOn(paneId, el, getUrl, onError, onReady, onBoxChange)
 
     const dpr = window.devicePixelRatio || 1;
     const looking = document.visibilityState === "visible" && laidOut(el);
+    // A pane nobody can see has nothing to follow, so it drops back to the idle
+    // check at once. Every key and wheel event wakes every mounted pane, and
+    // without this each one then ran a frame loop for FAST_FOR_MS behind a
+    // terminal being typed in. Being shown again resizes it, which wakes it.
+    if (!looking) fastUntil = 0;
     let show = looking && !covered;
     let holes = [];
     let bounds = { x: 0, y: 0, width: 1, height: 1 };

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.1
+
+- **A browser tab in the background no longer redraws on every key press.** Each key or wheel event
+  anywhere in the app woke every open browser pane for 700 ms of frames, hidden ones included. A pane
+  nobody can see now drops straight back to its idle check.
+- **The ad blocker's lists load when a page is first shown**, not when a restored tab is merely
+  mounted, so a browser tab left in the background costs nothing at launch.
+- **A download keeps updating after its tab closes.** A popup that turned into a file and was closed
+  left its row at "running" for the rest of the session.
+
 ## 0.5.0
 
 Requires TEDI 0.4.80, which is where the host side of the page context lives.
